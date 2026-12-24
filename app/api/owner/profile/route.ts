@@ -5,7 +5,6 @@ import { hashPassword } from "@/lib/password";
 import { getOwnerSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
 import { formatPartyAddress, PARTY_ADDRESS_LIMITS } from "@/lib/party-address";
-import { requireAgreementReapprovalForOwner } from "@/lib/agreement-approval-invalidation";
 
 type ProfileInput = {
   fullName: string;
@@ -234,20 +233,6 @@ export async function PATCH(request: Request) {
             if (!currentOwner) return null;
             return prisma.$transaction(async (transaction) => {
               const nextAddress = formatPartyAddress({ addressLine1, addressLine2, district, state, city, postalCode }) || fullAddress || null;
-              const agreementDetailsChanged =
-                currentOwner.fullName !== fullName ||
-                currentOwner.aadhaarNumber !== (aadhaarNumber || null) ||
-                currentOwner.fullAddress !== nextAddress ||
-                currentOwner.addressLine1 !== (addressLine1 || null) ||
-                currentOwner.addressLine2 !== (addressLine2 || null) ||
-                currentOwner.district !== (district || null) ||
-                currentOwner.state !== (state || null) ||
-                currentOwner.city !== (city || null) ||
-                currentOwner.postalCode !== (postalCode || null) ||
-                currentOwner.fatherName !== (fatherName || null);
-              if (agreementDetailsChanged) {
-                await requireAgreementReapprovalForOwner(transaction, currentOwner.id);
-              }
               await transaction.building.updateMany({
                 where: { ownerId: currentOwner.id },
                 data: { ownerName: fullName },

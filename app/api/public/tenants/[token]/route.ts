@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/database";
-import { requireAgreementReapprovalForTenant } from "@/lib/agreement-approval-invalidation";
 import { formatPartyAddress } from "@/lib/party-address";
 import { getPublicTenantData } from "@/lib/public-tenant";
 import {
@@ -148,12 +147,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       postalCode: updatedTenant.postalCode,
     };
     if (Object.keys(updates).length) {
-      await prisma.$transaction(async (transaction) => {
-        await transaction.tenant.update({
-          where: { id: tenant.id },
-          data: { ...updates, fullAddress: formatPartyAddress(address) },
-        });
-        await requireAgreementReapprovalForTenant(transaction, tenant.id);
+      await prisma.tenant.update({
+        where: { id: tenant.id },
+        data: { ...updates, fullAddress: formatPartyAddress(address) },
       });
     }
 

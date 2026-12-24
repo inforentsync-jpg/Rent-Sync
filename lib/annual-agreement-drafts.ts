@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/database";
 import { getRenewalAgreementTerm } from "@/lib/agreement-year";
 
-export async function generateAnnualAgreementDrafts(now = new Date()) {
+export async function generateAnnualAgreements(now = new Date()) {
   const assets = await prisma.asset.findMany({
     select: {
       id: true,
@@ -76,7 +76,7 @@ export async function generateAnnualAgreementDrafts(now = new Date()) {
         securityDeposit: asset.securityDeposit,
         terms: "",
         importantTerms: "",
-        status: "DRAFT",
+        status: "ACTIVE",
       }];
     });
   });

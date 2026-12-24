@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/database";
 import {
   DevAgreementConflictError,
-  reviewDevAgreement,
-  type AgreementReviewInput,
+  updateDevAgreementDetails,
+  type AgreementDetailsInput,
 } from "@/lib/dev-store";
 import {
   hasValidAgreementDurationTerm,
@@ -12,13 +12,8 @@ import {
 import { getOwnerSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
 import { formatPartyAddress, PARTY_ADDRESS_LIMITS } from "@/lib/party-address";
-import {
-  requireAgreementReapprovalForAssets,
-  requireAgreementReapprovalForOwner,
-  requireAgreementReapprovalForTenant,
-} from "@/lib/agreement-approval-invalidation";
 
-class AgreementApprovalError extends Error {
+class AgreementDetailsError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
@@ -41,7 +36,7 @@ function requiredText(value: unknown, maxLength: number) {
   return text.length > 0 && text.length <= maxLength ? text : null;
 }
 
-function parseReviewInput(value: unknown): AgreementReviewInput | null {
+function parseDetailsInput(value: unknown): AgreementDetailsInput | null {
   if (!isRecord(value)) return null;
   const {
     startDate,
@@ -178,7 +173,7 @@ export async function PATCH(
 ) {
   const ownerSession = await getOwnerSession();
   if (!ownerSession) {
-    return NextResponse.json({ error: "Only the property owner can approve this agreement." }, { status: 403 });
+    return NextResponse.json({ error: "Only the property owner can edit this agreement." }, { status: 403 });
   }
   const mobileNumber = ownerSession.mobileNumber;
   if (!mobileNumber) {
@@ -191,7 +186,7 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
-  const input = parseReviewInput(body);
+  const input = parseDetailsInput(body);
   if (!input) {
     return NextResponse.json(
       { error: "Complete all mandatory owner, tenant, property, and unit fields. Enter valid 12-digit Aadhaar numbers, a valid tenant mobile number, agreement dates, rent, and deposit." },
@@ -202,10 +197,10 @@ export async function PATCH(
 
   if (!shouldUseDatabase()) {
     try {
-      const agreement = await reviewDevAgreement(mobileNumber, id, input);
+      const agreement = await updateDevAgreementDetails(mobileNumber, id, input);
       if (!agreement) {
         return NextResponse.json(
-          { error: "This agreement is not available for owner approval." },
+          { error: "This agreement is not available in your account." },
           { status: 409 },
         );
       }
@@ -214,8 +209,8 @@ export async function PATCH(
       if (error instanceof DevAgreementConflictError) {
         return NextResponse.json({ error: error.message }, { status: 409 });
       }
-      console.error("Unable to save local agreement approval.", error);
-      return NextResponse.json({ error: "Unable to save agreement approval." }, { status: 503 });
+      console.error("Unable to save local agreement details.", error);
+      return NextResponse.json({ error: "Unable to save agreement details." }, { status: 503 });
     }
   }
 
@@ -253,9 +248,9 @@ export async function PATCH(
             },
           },
         });
-        if (!current) throw new AgreementApprovalError("Agreement not found.", 404);
-        if (current.status !== "DRAFT" && current.status !== "ACTIVE") {
-          throw new AgreementApprovalError("Only draft or active agreements can be re-approved.", 409);
+        if (!current) throw new AgreementDetailsError("Agreement not found.", 404);
+        if (current.status !== "ACTIVE" && current.status !== "DRAFT") {
+          throw new AgreementDetailsError("Only active agreements can be edited.", 409);
         }
 
         const owner = await transaction.propertyOwner.findUnique({
@@ -265,7 +260,7 @@ export async function PATCH(
         const propertyOwnerId =
           current.asset.building.company?.ownerId ?? current.asset.building.ownerId;
         if (!owner || owner.id !== propertyOwnerId) {
-          throw new AgreementApprovalError("This agreement is not assigned to your owner account.", 404);
+          throw new AgreementDetailsError("This agreement is not assigned to your owner account.", 404);
         }
         const [ownerDetails, tenantDetails, buildingDetails, assetDetails] = await Promise.all([
           transaction.propertyOwner.findUnique({
@@ -293,52 +288,19 @@ export async function PATCH(
           }),
         ]);
         if (!ownerDetails || !tenantDetails || !buildingDetails || !assetDetails) {
-          throw new AgreementApprovalError("Agreement details could not be loaded for approval.", 404);
+          throw new AgreementDetailsError("Agreement details could not be loaded.", 404);
         }
-        const ownerDetailsChanged =
-          ownerDetails.fullName !== input.ownerFullName ||
-          ownerDetails.aadhaarNumber !== input.ownerAadhaarNumber ||
-          ownerDetails.fullAddress !== input.ownerFullAddress ||
-          ownerDetails.addressLine1 !== input.ownerAddressLine1 ||
-          ownerDetails.addressLine2 !== (input.ownerAddressLine2 || null) ||
-          ownerDetails.district !== input.ownerDistrict ||
-          ownerDetails.state !== input.ownerState ||
-          ownerDetails.city !== input.ownerCity ||
-          ownerDetails.postalCode !== input.ownerPostalCode ||
-          ownerDetails.fatherName !== input.ownerFatherName;
-        const tenantDetailsChanged =
-          tenantDetails.fullName !== input.tenantFullName ||
-          tenantDetails.mobileNumber !== input.tenantMobileNumber ||
-          tenantDetails.businessName !== input.tenantBusinessName ||
-          tenantDetails.businessNature !== input.tenantBusinessNature ||
-          tenantDetails.fullAddress !== input.tenantFullAddress ||
-          tenantDetails.addressLine1 !== input.tenantAddressLine1 ||
-          tenantDetails.addressLine2 !== (input.tenantAddressLine2 || null) ||
-          tenantDetails.district !== input.tenantDistrict ||
-          tenantDetails.state !== input.tenantState ||
-          tenantDetails.city !== input.tenantCity ||
-          tenantDetails.postalCode !== input.tenantPostalCode ||
-          tenantDetails.aadhaarNumber !== input.tenantAadhaarNumber;
-        const buildingDetailsChanged =
-          buildingDetails.address !== input.buildingAddress ||
-          buildingDetails.city !== input.buildingCity ||
-          buildingDetails.state !== input.buildingState ||
-          buildingDetails.postalCode !== input.buildingPostalCode ||
-          buildingDetails.panchayat !== input.buildingPanchayat;
-        const assetDetailsChanged =
-          assetDetails.ward !== input.assetWard ||
-          assetDetails.roomNumber !== input.assetRoomNumber;
         const duplicateTenantMobile = await transaction.tenant.findFirst({
           where: { id: { not: current.tenantId }, mobileNumber: input.tenantMobileNumber },
           select: { id: true },
         });
         if (duplicateTenantMobile) {
-          throw new AgreementApprovalError("This tenant mobile number is already registered.", 409);
+          throw new AgreementDetailsError("This tenant mobile number is already registered.", 409);
         }
 
         if (!isAgreementDurationUnit(current.asset.agreementDurationUnit)) {
-          throw new AgreementApprovalError(
-            "This asset has an invalid agreement duration setting. Update it before approving.",
+          throw new AgreementDetailsError(
+            "This asset has an invalid agreement duration setting. Update it before editing this agreement.",
             500,
           );
         }
@@ -350,7 +312,7 @@ export async function PATCH(
             current.asset.agreementDurationValue,
           )
         ) {
-          throw new AgreementApprovalError(
+          throw new AgreementDetailsError(
             "The agreement end date must match the duration configured for this asset.",
             400,
           );
@@ -366,7 +328,7 @@ export async function PATCH(
             ),
           )
         ) {
-          throw new AgreementApprovalError(
+          throw new AgreementDetailsError(
             "The agreement dates must match the configured duration for every included unit.",
             400,
           );
@@ -388,7 +350,7 @@ export async function PATCH(
           select: { id: true },
         });
         if (duplicateYear) {
-          throw new AgreementApprovalError("An agreement already exists for this tenant, asset, and year.", 409);
+          throw new AgreementDetailsError("An agreement already exists for this tenant, asset, and year.", 409);
         }
         const overlapping = await transaction.rentalAgreement.findFirst({
           where: {
@@ -401,10 +363,10 @@ export async function PATCH(
           select: { id: true },
         });
         if (overlapping) {
-          throw new AgreementApprovalError("This asset already has an active agreement for those dates.", 409);
+          throw new AgreementDetailsError("This asset already has an active agreement for those dates.", 409);
         }
 
-        const approvedAgreement = await transaction.rentalAgreement.update({
+        const updatedAgreement = await transaction.rentalAgreement.update({
           where: { id },
           data: {
             startDate: startsAt,
@@ -412,9 +374,6 @@ export async function PATCH(
             agreementYear: Number(input.startDate.slice(0, 4)),
             monthlyRent: input.monthlyRent,
             securityDeposit: input.securityDeposit,
-            ownerApprovedAt: new Date(),
-            tenantApprovedAt: null,
-            mandatoryDetailsApprovedAt: new Date(),
             status: "ACTIVE",
           },
         });
@@ -465,52 +424,27 @@ export async function PATCH(
           where: { id: current.assetId },
           data: { ward: input.assetWard, roomNumber: input.assetRoomNumber },
         });
-        const excludeCurrent = [current.id];
-        if (ownerDetailsChanged) {
-          await requireAgreementReapprovalForOwner(transaction, owner.id, excludeCurrent);
-        }
-        if (tenantDetailsChanged) {
-          await requireAgreementReapprovalForTenant(transaction, current.tenantId, excludeCurrent);
-        }
-        if (buildingDetailsChanged) {
-          const buildingAssets = await transaction.asset.findMany({
-            where: { buildingId: current.asset.buildingId },
-            select: { id: true },
-          });
-          await requireAgreementReapprovalForAssets(
-            transaction,
-            buildingAssets.map(({ id: assetId }) => assetId),
-            excludeCurrent,
-          );
-        } else if (assetDetailsChanged) {
-          await requireAgreementReapprovalForAssets(
-            transaction,
-            [current.assetId, ...current.mergedMembers.map((member) => member.assetId)],
-            excludeCurrent,
-          );
-        }
-        const approvedAssetAgreements = await transaction.rentalAgreement.findMany({
+        const assetAgreements = await transaction.rentalAgreement.findMany({
           where: {
             assetId: current.assetId,
             mergedIntoAgreementId: null,
             status: "ACTIVE",
-            ownerApprovedAt: { not: null },
           },
           select: {
             agreementYear: true,
             securityDeposit: true,
-            ownerApprovedAt: true,
+            startDate: true,
           },
-          orderBy: [{ agreementYear: "desc" }, { ownerApprovedAt: "desc" }],
+          orderBy: [{ agreementYear: "desc" }, { startDate: "desc" }],
         });
-        const latestApprovedAgreement = approvedAssetAgreements[0];
-        if (latestApprovedAgreement && current.mergedMembers.length === 0) {
+        const latestAgreement = assetAgreements[0];
+        if (latestAgreement && current.mergedMembers.length === 0) {
           await transaction.asset.update({
             where: { id: current.assetId },
-            data: { securityDeposit: latestApprovedAgreement.securityDeposit },
+            data: { securityDeposit: latestAgreement.securityDeposit },
           });
         }
-        return approvedAgreement;
+        return updatedAgreement;
       },
       {
         isolationLevel: "Serializable",
@@ -520,7 +454,7 @@ export async function PATCH(
     );
     return NextResponse.json({ agreement });
   } catch (error) {
-    if (error instanceof AgreementApprovalError) {
+    if (error instanceof AgreementDetailsError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
@@ -529,7 +463,7 @@ export async function PATCH(
         { status: 409 },
       );
     }
-    console.error("Unable to save database agreement approval.", error);
-    return NextResponse.json({ error: "Unable to save agreement approval." }, { status: 503 });
+    console.error("Unable to save database agreement details.", error);
+    return NextResponse.json({ error: "Unable to save agreement details." }, { status: 503 });
   }
 }

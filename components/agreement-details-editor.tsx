@@ -28,12 +28,9 @@ export type ReviewableAgreement = {
   status: string;
   agreementYear?: number;
   mergedAssetIds?: string[];
-  ownerApprovedAt?: string | null;
-  tenantApprovedAt?: string | null;
-  mandatoryDetailsApprovedAt?: string | null;
 };
 
-type ReviewStep = "kyc" | "rent" | "expiry" | "advance" | "terms" | "important-terms" | "approve";
+type ReviewStep = "kyc" | "rent" | "expiry" | "advance" | "terms" | "important-terms" | "summary";
 type OwnerApprovalProfile = {
   fullName: string;
   mobileNumber: string;
@@ -78,16 +75,8 @@ const steps: Array<{ id: ReviewStep; label: string }> = [
   { id: "advance", label: "Advance" },
   { id: "terms", label: "Terms" },
   { id: "important-terms", label: "Important Terms" },
-  { id: "approve", label: "Approve" },
+  { id: "summary", label: "Summary" },
 ];
-
-function formatDateTime(value?: string | null) {
-  if (!value) return "Awaiting approval";
-  return new Date(value).toLocaleString("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
 
 function PartyAddressFieldsInput({
   values,
@@ -121,7 +110,7 @@ function PartyAddressFieldsInput({
   );
 }
 
-export default function AgreementApprovalWizard({
+export default function AgreementDetailsEditor({
   agreement,
   party,
   readOnly = false,
@@ -134,7 +123,7 @@ export default function AgreementApprovalWizard({
   wardNumber,
   roomNumber,
   onClose,
-  onApproved,
+  onSaved,
 }: {
   agreement: ReviewableAgreement;
   party: "OWNER" | "PUBLIC";
@@ -148,7 +137,7 @@ export default function AgreementApprovalWizard({
   wardNumber?: string | null;
   roomNumber?: string | null;
   onClose: () => void;
-  onApproved: () => void;
+  onSaved: () => void;
 }) {
   const [stepIndex, setStepIndex] = useState(0);
   const [furthestStepIndex, setFurthestStepIndex] = useState(0);
@@ -214,7 +203,7 @@ export default function AgreementApprovalWizard({
     setStepIndex((index) => Math.max(index - 1, 0));
   }
 
-  async function approve() {
+  async function saveAgreement() {
     if (readOnly) return;
     const rent = Number(monthlyRent);
     const deposit = Number(securityDeposit);
@@ -263,7 +252,7 @@ export default function AgreementApprovalWizard({
     setSaving(true);
     setError("");
     try {
-      const response = await fetch(`/api/agreements/${encodeURIComponent(agreement.id)}/approval`, {
+      const response = await fetch(`/api/agreements/${encodeURIComponent(agreement.id)}/details`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -303,10 +292,10 @@ export default function AgreementApprovalWizard({
         }),
       });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Unable to approve this agreement.");
-      onApproved();
+      if (!response.ok) throw new Error(payload.error || "Unable to save this agreement.");
+      onSaved();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to approve this agreement.");
+      setError(cause instanceof Error ? cause.message : "Unable to save this agreement.");
     } finally {
       setSaving(false);
     }
@@ -326,10 +315,10 @@ export default function AgreementApprovalWizard({
         <div className="flex shrink-0 items-start justify-between border-b border-[#edf0ed] px-4 py-3 sm:px-7 sm:py-4">
           <div>
             <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#6b8a76]">
-              {readOnly ? "Public read-only review" : agreement.status === "ACTIVE" && agreement.mandatoryDetailsApprovedAt ? "Edit approved agreement" : "Complete details & approve"}
+              {readOnly ? "Public read-only view" : "Edit agreement"}
             </p>
             <h2 id="agreement-review-title" className="mt-1 text-[18px] font-semibold text-[#203328]">
-              Review agreement
+              Agreement details
             </h2>
           </div>
           <button
@@ -342,7 +331,7 @@ export default function AgreementApprovalWizard({
           </button>
         </div>
 
-        <div role="tablist" aria-label="Agreement approval steps" className="flex shrink-0 overflow-x-auto border-b border-[#edf0ed] px-2 sm:px-5">
+        <div role="tablist" aria-label="Agreement details steps" className="flex shrink-0 overflow-x-auto border-b border-[#edf0ed] px-2 sm:px-5">
           {visibleSteps.map((item, index) => (
             <button
               key={item.id}
@@ -355,7 +344,7 @@ export default function AgreementApprovalWizard({
               }}
               className={`shrink-0 border-b-2 px-2.5 py-3 text-[10px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 ${stepIndex === index ? "border-[#176b4b] text-[#176b4b]" : "border-transparent text-[#849188] hover:text-[#355942]"}`}
             >
-              {readOnly && item.id === "approve" ? "Review" : item.label}
+              {item.label}
             </button>
           ))}
         </div>
@@ -363,7 +352,7 @@ export default function AgreementApprovalWizard({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-7">
           {step.id === "kyc" ? (
             <>
-              <ReviewHeading title="Mandatory agreement details" text={readOnly ? "Tenant and unit details." : "Latest saved tenant profile details are prefilled. Review them and edit only if needed before approval."} />
+              <ReviewHeading title="Agreement details" text={readOnly ? "Tenant and unit details." : "Tenant, owner, property, and unit information for this agreement."} />
               {readOnly ? (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <ReviewValue label="Tenant" value={tenantName} />
@@ -420,7 +409,7 @@ export default function AgreementApprovalWizard({
 
           {step.id === "rent" ? (
             <>
-              <ReviewHeading title="Monthly rent" text="You can correct the monthly rent before approving." />
+              <ReviewHeading title="Monthly rent" text="Set the monthly rent for this agreement." />
               <label className="block text-[10px] font-semibold text-[#465a4c]">
                 Monthly rent (₹)
                 <input type="number" min="1" step="1" required disabled={readOnly} value={monthlyRent} onChange={(event) => setMonthlyRent(event.target.value)} className={inputClass} />
@@ -470,7 +459,7 @@ export default function AgreementApprovalWizard({
               <>
                 <ReviewHeading
                   title="Agreement terms"
-                  text="These terms are managed in the Terms module and cannot be changed during approval."
+                  text="These terms are managed in the Terms module and cannot be changed here."
                 />
                 <ol className="space-y-2 rounded-xl border border-[#e7ece7] bg-[#f9fbf9] p-4 text-[10px] leading-6 text-[#53675a]">
                   {mappedTerms.length ? mappedTerms.map((item, index) => (
@@ -505,11 +494,11 @@ export default function AgreementApprovalWizard({
             })()
           ) : null}
 
-          {step.id === "approve" ? (
+          {step.id === "summary" ? (
             <>
               <ReviewHeading
-                title={readOnly ? "Agreement summary" : "Final review and approval"}
-                text={readOnly ? "This shared agreement is available for viewing only." : "Review the latest details, then approve this version of the agreement."}
+                title="Agreement summary"
+                text={readOnly ? "This shared agreement is available for viewing only." : "Confirm the details before saving the agreement."}
               />
               <div className="grid gap-3 sm:grid-cols-2">
                 <ReviewValue label="Tenant" value={tenantName} />
@@ -549,10 +538,8 @@ export default function AgreementApprovalWizard({
               {!readOnly ? (
                 <>
                   <div className="rounded-xl border border-[#e7ece7] p-4">
-                    <p className="text-[10px] font-semibold text-[#465a4c]">Approval record</p>
-                    <p className="mt-2 text-[10px] text-[#718078]">Owner: {formatDateTime(agreement.ownerApprovedAt)}</p>
                   </div>
-                  <p className="text-[10px] leading-5 text-[#718078]">The agreement becomes active after owner approval. The tenant can view the approved agreement in their portal.</p>
+                  <p className="text-[10px] leading-5 text-[#718078]">This agreement is available in the tenant portal after it is saved.</p>
                 </>
               ) : null}
             </>
@@ -573,9 +560,9 @@ export default function AgreementApprovalWizard({
                 Next <ChevronRight size={14} />
               </button>
             ) : (
-              <button type="button" onClick={() => readOnly ? onClose() : void approve()} disabled={saving} className="col-span-2 flex h-10 min-w-0 items-center justify-center gap-2 rounded-lg bg-[#176b4b] px-2 text-[11px] font-semibold text-white hover:bg-[#10583c] disabled:opacity-60 sm:col-span-1 sm:px-4">
+              <button type="button" onClick={() => readOnly ? onClose() : void saveAgreement()} disabled={saving} className="col-span-2 flex h-10 min-w-0 items-center justify-center gap-2 rounded-lg bg-[#176b4b] px-2 text-[11px] font-semibold text-white hover:bg-[#10583c] disabled:opacity-60 sm:col-span-1 sm:px-4">
                 {readOnly ? <Check size={14} /> : saving ? <LoaderCircle size={14} className="animate-spin" /> : <Check size={14} />}
-                {readOnly ? "Done" : saving ? "Saving approval..." : agreement.status === "ACTIVE" && agreement.mandatoryDetailsApprovedAt ? "Save & approve again" : "Complete & approve"}
+                {readOnly ? "Done" : saving ? "Saving..." : "Save agreement"}
               </button>
             )}
           </div>

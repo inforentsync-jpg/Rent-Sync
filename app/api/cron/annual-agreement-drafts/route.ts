@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { generateAnnualAgreementDrafts } from "@/lib/annual-agreement-drafts";
+import { generateAnnualAgreements } from "@/lib/annual-agreement-drafts";
 
 function isAuthorized(request: Request) {
   const secret = process.env.CRON_SECRET;
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const generated = await generateAnnualAgreementDrafts();
+    const generated = await generateAnnualAgreements();
     return NextResponse.json({ generated });
   } catch (error) {
     console.error("Unable to generate annual agreement drafts.", error);

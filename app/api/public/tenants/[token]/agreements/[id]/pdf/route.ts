@@ -56,8 +56,6 @@ export async function GET(
         tenantId: tenant.id,
         mergedIntoAgreementId: null,
         status: "ACTIVE",
-        ownerApprovedAt: { not: null },
-        mandatoryDetailsApprovedAt: { not: null },
         endDate: { gte: today },
       },
       include: {
@@ -99,13 +97,6 @@ export async function GET(
     if (!agreement) {
       return NextResponse.json({ error: "Agreement not found on this shared tenant page." }, { status: 404 });
     }
-    if (agreement.status === "ACTIVE" && !agreement.mandatoryDetailsApprovedAt) {
-      return NextResponse.json(
-        { error: "This agreement is being updated by the property owner and will be available after re-approval." },
-        { status: 409, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
     const { asset, tenant: agreementTenant } = agreement;
     const building = asset.building;
     const mergedAssets = [...new Map(
@@ -140,7 +131,7 @@ export async function GET(
       endDate: dateOnly(agreement.endDate),
       monthlyRent: agreement.monthlyRent,
       securityDeposit: agreement.securityDeposit,
-      isDraft: agreement.status === "DRAFT",
+      isDraft: false,
       ownerName: building.owner?.fullName || building.ownerName,
       ownerMobile: building.owner?.mobileNumber || building.ownerMobile,
       ownerAadhaar: building.owner?.aadhaarNumber ?? null,

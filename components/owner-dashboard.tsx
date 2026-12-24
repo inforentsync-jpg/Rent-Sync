@@ -6,7 +6,6 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   Building2,
   BookOpenText,
-  Clock3,
   ChevronLeft,
   ChevronRight,
   FileDown,
@@ -21,9 +20,9 @@ import {
 import { getAgreementStatus, type AgreementStatus } from "@/lib/rental-agreement";
 import { addAgreementDuration } from "@/lib/agreement-duration";
 import AgreementFacts from "@/components/agreement-facts";
-import AgreementApprovalWizard, {
+import AgreementDetailsEditor, {
   type ReviewableAgreement,
-} from "@/components/agreement-approval-wizard";
+} from "@/components/agreement-details-editor";
 import PartyAddressInputs from "@/components/party-address-inputs";
 import { formatPartyAddress } from "@/lib/party-address";
 
@@ -145,40 +144,6 @@ type Agreement = {
   mergedAssetIds?: string[];
   createdAt: string;
 };
-type AgreementApprovalFilter = "approved" | "not-approved";
-
-function isAgreementApproved(agreement: Agreement) {
-  return agreement.status !== "DRAFT" &&
-    Boolean(agreement.ownerApprovedAt && agreement.mandatoryDetailsApprovedAt);
-}
-
-type ArchivedAgreement = {
-  id: string;
-  originalAgreementId: string;
-  agreementNumber: string;
-  agreementYear: number;
-  startDate: string;
-  endDate: string;
-  monthlyRent: number;
-  securityDeposit: number;
-  terms: string;
-  importantTerms: string;
-  status: string;
-  ownerApprovedAt: string | null;
-  tenantApprovedAt: string | null;
-  tenantName: string;
-  tenantMobileNumber: string | null;
-  assetName: string;
-  assetType: string;
-  unitNumber: string;
-  buildingName: string;
-  buildingAddress: string;
-  city: string;
-  state: string;
-  templateTerms: AgreementTermGroup[];
-  createdAt: string;
-  archivedAt: string;
-};
 type Portfolio = {
   owner: OwnerProfile | null;
   companies: Company[];
@@ -186,11 +151,10 @@ type Portfolio = {
   assets: Asset[];
   tenants: Tenant[];
   agreements: Agreement[];
-  deletedAgreements: ArchivedAgreement[];
   termsTemplates: TermTemplate[];
 };
 type FormKind = "company" | "building" | "asset" | "tenant" | "agreement";
-type ModuleKey = "companies" | "buildings" | "assets" | "tenants" | "agreements" | "terms" | "deleted-agreements";
+type ModuleKey = "companies" | "buildings" | "assets" | "tenants" | "agreements" | "terms";
 type AgreementTab = "kyc" | "rent" | "expiry" | "advance" | "terms" | "important-terms";
 type TenantTab = "kyc" | "assets" | "agreements";
 
@@ -208,7 +172,7 @@ const agreementTabs: Array<{ id: AgreementTab; label: string }> = [
   { id: "terms", label: "Terms" },
   { id: "important-terms", label: "Important Terms" },
 ];
-const moduleKeys: ModuleKey[] = ["companies", "buildings", "assets", "tenants", "agreements", "terms", "deleted-agreements"];
+const moduleKeys: ModuleKey[] = ["companies", "buildings", "assets", "tenants", "agreements", "terms"];
 
 function isModuleKey(value: string | null): value is ModuleKey {
   return value !== null && moduleKeys.includes(value as ModuleKey);
@@ -234,7 +198,6 @@ const emptyPortfolio: Portfolio = {
   assets: [],
   tenants: [],
   agreements: [],
-  deletedAgreements: [],
   termsTemplates: [],
 };
 
@@ -253,14 +216,6 @@ function getLocalDateInputValue() {
   return `${today.getFullYear()}-${month}-${day}`;
 }
 
-function shortDate(value?: string | null) {
-  if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value.slice(0, 10)
-    : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-}
-
 export default function OwnerDashboard() {
   const routeState = useSyncExternalStore(
     subscribeToDashboardRoute,
@@ -273,10 +228,18 @@ export default function OwnerDashboard() {
     /^\/owner\/dashboard\/agreements\/(\d{4})\/?$/,
   );
   const routeModule = agreementYearMatch ? "agreements" : routeParams.get("module");
-  const selectedModule: ModuleKey = isModuleKey(routeModule) ? routeModule : "companies";
-  const approvalModule = routeModule === "approve-agreements";
+  const selectedModule: ModuleKey = routeModule === "approve-agreements"
+    ? "agreements"
+    : isModuleKey(routeModule) ? routeModule : "companies";
   const selectedRecordId = routeParams.get("id");
   const selectedAgreementYear = agreementYearMatch?.[1] ?? null;
+  useEffect(() => {
+    if (routeModule !== "approve-agreements" && routeModule !== "deleted-agreements") return;
+    const params = new URLSearchParams(window.location.search);
+    params.set("module", "agreements");
+    window.history.replaceState({}, "", `${window.location.pathname}?${params.toString()}`);
+    window.dispatchEvent(new Event("rent-sync-route-change"));
+  }, [routeModule]);
   const [portfolio, setPortfolio] = useState(emptyPortfolio);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -307,13 +270,9 @@ export default function OwnerDashboard() {
   const [recordEditError, setRecordEditError] = useState("");
   const [recordEditSaving, setRecordEditSaving] = useState(false);
   const [agreementTab, setAgreementTab] = useState<AgreementTab>("kyc");
-  const [agreementApprovalFilter, setAgreementApprovalFilter] =
-    useState<AgreementApprovalFilter>("approved");
   const [reviewingAgreementId, setReviewingAgreementId] = useState<string | null>(null);
   const [agreementMergeBusy, setAgreementMergeBusy] = useState(false);
   const [agreementMergeError, setAgreementMergeError] = useState("");
-  const [selectedApprovalYear, setSelectedApprovalYear] = useState("all");
-  const [selectedApprovalBuildingId, setSelectedApprovalBuildingId] = useState("");
   const [tenantTab, setTenantTab] = useState<TenantTab>("kyc");
   const [tenantAgreementYearSelection, setTenantAgreementYearSelection] = useState<{
     tenantId: string;
@@ -329,6 +288,11 @@ export default function OwnerDashboard() {
   const [tenantShareCopiedFor, setTenantShareCopiedFor] = useState<string | null>(null);
   const [tenantResetBusy, setTenantResetBusy] = useState(false);
   const [tenantResetError, setTenantResetError] = useState<{ tenantId: string; message: string } | null>(null);
+  const [tenantAssetAssignmentOpen, setTenantAssetAssignmentOpen] = useState(false);
+  const [tenantAssetAssignmentId, setTenantAssetAssignmentId] = useState("");
+  const [tenantAssetAssignmentStartDate, setTenantAssetAssignmentStartDate] = useState("");
+  const [tenantAssetAssignmentSaving, setTenantAssetAssignmentSaving] = useState(false);
+  const [tenantAssetAssignmentError, setTenantAssetAssignmentError] = useState("");
   const [selectedTenantBuildingId, setSelectedTenantBuildingId] = useState("");
   const [selectedAssetBuildingId, setSelectedAssetBuildingId] = useState("");
   const [agreementBuildingSelection, setAgreementBuildingSelection] = useState({
@@ -354,7 +318,6 @@ export default function OwnerDashboard() {
       assets: payload.assets ?? [],
       tenants: payload.tenants ?? [],
       agreements: payload.agreements ?? [],
-      deletedAgreements: payload.deletedAgreements ?? [],
       termsTemplates: payload.termsTemplates ?? [],
     } satisfies Portfolio;
   }, []);
@@ -487,7 +450,7 @@ export default function OwnerDashboard() {
   async function resetTenantDetails(tenant: Tenant) {
     if (tenantResetBusy) return;
     const confirmed = window.confirm(
-      `Clear all details for ${tenant.fullName} except the tenant name?\n\nAssigned assets and agreement details will stay unchanged. Current agreements will return to approval after the tenant details are completed again.`,
+      `Clear all details for ${tenant.fullName} except the tenant name?\n\nAssigned assets and agreement details will stay unchanged.`,
     );
     if (!confirmed) return;
 
@@ -507,6 +470,59 @@ export default function OwnerDashboard() {
       });
     } finally {
       setTenantResetBusy(false);
+    }
+  }
+
+  function openTenantAssetAssignment() {
+    const availableAssets = portfolio.assets.filter(
+      (asset) => !portfolio.tenants.some((tenant) => tenant.assetIds.includes(asset.id)),
+    );
+    const firstAsset = availableAssets[0];
+    setTenantAssetAssignmentId(firstAsset?.id ?? "");
+    setTenantAssetAssignmentStartDate(
+      firstAsset?.agreementStartDate?.slice(0, 10) || getLocalDateInputValue(),
+    );
+    setTenantAssetAssignmentError("");
+    setTenantAssetAssignmentOpen(true);
+  }
+
+  async function assignTenantAsset(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedTenant || !tenantAssetAssignmentId || !tenantAssetAssignmentStartDate) {
+      setTenantAssetAssignmentError("Select an available asset and agreement start date.");
+      return;
+    }
+    setTenantAssetAssignmentSaving(true);
+    setTenantAssetAssignmentError("");
+    try {
+      const response = await fetch("/api/owner/portfolio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "assign-asset",
+          tenantId: selectedTenant.id,
+          assetId: tenantAssetAssignmentId,
+          startDate: tenantAssetAssignmentStartDate,
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Unable to assign this asset.");
+      setTenantAssetAssignmentOpen(false);
+      await loadPortfolio();
+      syncModuleUrl(
+        "agreements",
+        null,
+        typeof payload.agreement?.agreementYear === "number"
+          ? String(payload.agreement.agreementYear)
+          : tenantAssetAssignmentStartDate.slice(0, 4),
+      );
+      setMobileMenu(false);
+    } catch (cause) {
+      setTenantAssetAssignmentError(
+        cause instanceof Error ? cause.message : "Unable to assign this asset.",
+      );
+    } finally {
+      setTenantAssetAssignmentSaving(false);
     }
   }
 
@@ -678,24 +694,22 @@ export default function OwnerDashboard() {
       empty: "No tenants yet.",
       columns: ["Tenant", "Phone", "Assigned assets", "Total advance", "Agreements"],
       rows: portfolio.tenants.map((tenant) => {
-        const approvedTenantAgreements = portfolio.agreements.filter(
+        const activeTenantAgreements = portfolio.agreements.filter(
           (agreement) =>
             agreement.tenantId === tenant.id &&
-            agreement.status !== "DRAFT" &&
-            agreement.ownerApprovedAt !== null &&
-            agreement.ownerApprovedAt !== undefined,
+            agreement.status === "ACTIVE",
         );
-        const latestApprovedYear = approvedTenantAgreements.reduce(
+        const latestAgreementYear = activeTenantAgreements.reduce(
           (latest, agreement) => Math.max(latest, Number(getAgreementYear(agreement.startDate))),
           0,
         );
         const latestByAsset = new Map<string, Agreement>();
-        approvedTenantAgreements
-          .filter((agreement) => Number(getAgreementYear(agreement.startDate)) === latestApprovedYear)
+        activeTenantAgreements
+          .filter((agreement) => Number(getAgreementYear(agreement.startDate)) === latestAgreementYear)
           .forEach((agreement) => {
             const current = latestByAsset.get(agreement.assetId);
-            const agreementTime = agreement.ownerApprovedAt ? new Date(agreement.ownerApprovedAt).getTime() : 0;
-            const currentTime = current?.ownerApprovedAt ? new Date(current.ownerApprovedAt).getTime() : 0;
+            const agreementTime = new Date(agreement.startDate).getTime();
+            const currentTime = current ? new Date(current.startDate).getTime() : 0;
             if (!current || agreementTime >= currentTime) latestByAsset.set(agreement.assetId, agreement);
           });
         const totalAdvance = [...latestByAsset.values()].reduce(
@@ -724,12 +738,8 @@ export default function OwnerDashboard() {
         const tenant = portfolio.tenants.find((entry) => entry.id === agreement.tenantId);
         const asset = portfolio.assets.find((entry) => entry.id === agreement.assetId);
         const status: AgreementStatus | null = agreement.status === "DRAFT"
-          ? agreement.ownerApprovedAt ? "Owner approved" : "Awaiting owner approval"
-          : isAgreementApproved(agreement)
-            ? "Approved"
-            : !agreement.mandatoryDetailsApprovedAt
-              ? "Awaiting owner approval"
-              : getAgreementStatus(agreement.endDate);
+          ? "Draft"
+          : getAgreementStatus(agreement.endDate);
         return {
           key: agreement.id,
           cells: [
@@ -743,23 +753,6 @@ export default function OwnerDashboard() {
           ],
         };
       }),
-    },
-    "deleted-agreements": {
-      title: "Deleted agreements",
-      empty: "Archived agreements will appear here.",
-      columns: ["Agreement", "Tenant", "Asset", "Rental period", "Status", "Rent / month", "Archived"],
-      rows: portfolio.deletedAgreements.map((agreement) => ({
-        key: agreement.id,
-        cells: [
-          { value: agreement.agreementNumber, className: "font-semibold text-[#203328]" },
-          { value: agreement.tenantName },
-          { value: `${agreement.assetName} · ${agreement.unitNumber}` },
-          { value: `${shortDate(agreement.startDate)} – ${shortDate(agreement.endDate)}` },
-          { value: agreement.status },
-          { value: `₹${agreement.monthlyRent.toLocaleString("en-IN")}` },
-          { value: shortDate(agreement.archivedAt) },
-        ],
-      })),
     },
     terms: {
       title: "Terms",
@@ -775,27 +768,6 @@ export default function OwnerDashboard() {
       })),
     },
   }[selectedModule];
-  const pendingOwnerApprovals = portfolio.agreements.filter(
-    (agreement) => agreement.status === "DRAFT" ||
-      (agreement.status === "ACTIVE" && !agreement.mandatoryDetailsApprovedAt),
-  );
-  const approvalYears = [...new Set(
-    pendingOwnerApprovals.map((agreement) => getAgreementYear(agreement.startDate)),
-  )].sort((left, right) => Number(right) - Number(left));
-  const approvalBuildings = selectedApprovalYear === "all" ? [] : portfolio.buildings.flatMap((building) => {
-    const count = pendingOwnerApprovals.filter((agreement) => {
-      if (getAgreementYear(agreement.startDate) !== selectedApprovalYear) return false;
-      return portfolio.assets.some((asset) => asset.id === agreement.assetId && asset.buildingId === building.id);
-    }).length;
-    return count ? [{ ...building, approvalCount: count }] : [];
-  });
-  const visibleOwnerApprovals = pendingOwnerApprovals.filter(
-    (agreement) => (selectedApprovalYear === "all" ||
-      getAgreementYear(agreement.startDate) === selectedApprovalYear) &&
-      (!selectedApprovalBuildingId || portfolio.assets.some(
-        (asset) => asset.id === agreement.assetId && asset.buildingId === selectedApprovalBuildingId,
-      )),
-  );
   const agreementYears = [...new Set(
     portfolio.agreements.map((agreement) => getAgreementYear(agreement.startDate)),
   )].sort((left, right) => Number(right) - Number(left));
@@ -809,22 +781,18 @@ export default function OwnerDashboard() {
           return asset?.buildingId === selectedAgreementBuildingId;
         })
       : [];
-  const approvedAgreementCount = agreementYearRows.filter((row) => {
-    const agreement = portfolio.agreements.find((entry) => entry.id === row.key);
-    return agreement ? isAgreementApproved(agreement) : false;
-  }).length;
   const displayRows =
     selectedModule === "agreements" && selectedAgreementYear !== null
-      ? agreementYearRows.filter((row) => {
-          const agreement = portfolio.agreements.find((entry) => entry.id === row.key);
-          return agreement
-            ? isAgreementApproved(agreement) === (agreementApprovalFilter === "approved")
-            : false;
-        })
+      ? agreementYearRows
       : selectedModule === "assets" && selectedAssetBuildingId
         ? selectedDetail.rows.filter((row) =>
             portfolio.assets.find((asset) => asset.id === row.key)?.buildingId === selectedAssetBuildingId,
           )
+        : selectedModule === "tenants" && selectedTenantBuildingId === "__unassigned"
+          ? selectedDetail.rows.filter((row) => {
+              const tenant = portfolio.tenants.find((entry) => entry.id === row.key);
+              return tenant?.assetIds.length === 0;
+            })
         : selectedModule === "tenants" && selectedTenantBuildingId
           ? selectedDetail.rows.filter((row) => {
               const tenant = portfolio.tenants.find((entry) => entry.id === row.key);
@@ -909,16 +877,6 @@ export default function OwnerDashboard() {
     });
   }
 
-  function openApprovalQueue() {
-    setDeleteError("");
-    const params = new URLSearchParams(window.location.search);
-    params.set("module", "approve-agreements");
-    params.delete("id");
-    window.history.pushState({}, "", `/owner/dashboard?${params.toString()}`);
-    window.dispatchEvent(new Event("rent-sync-route-change"));
-    setMobileMenu(false);
-  }
-
   async function openAgreementReview(agreementId: string) {
     try {
       const refreshedPortfolio = await fetchPortfolio();
@@ -938,7 +896,7 @@ export default function OwnerDashboard() {
     if (agreements.length < 2) return;
     const assetNames = assets.map((asset) => `${asset.name} · Unit ${asset.unitNumber}`).join(", ");
     if (!window.confirm(
-      `Create one combined draft for the ${assets.length} selected assets and cancel their current agreements?\n\n${assetNames}\n\nYou can split the combined agreement later from the asset records to restore separate agreements.`,
+      `Create one combined agreement for the ${assets.length} selected assets and cancel their current agreements?\n\n${assetNames}\n\nYou can split the combined agreement later from the asset records to restore separate agreements.`,
     )) return;
     setAgreementMergeBusy(true);
     setAgreementMergeError("");
@@ -1137,14 +1095,13 @@ export default function OwnerDashboard() {
   }
 
   async function handleDeleteRecord(recordId: string) {
-    if (deletingRecordId || bulkDeleting || selectedModule === "terms" || selectedModule === "deleted-agreements") return;
+    if (deletingRecordId || bulkDeleting || selectedModule === "terms" || selectedModule === "agreements") return;
 
     const kindByModule: Partial<Record<ModuleKey, string>> = {
       companies: "company",
       buildings: "building",
       assets: "asset",
       tenants: "tenant",
-      agreements: "agreement",
     };
     const recordName =
       portfolio.companies.find((record) => record.id === recordId)?.name ??
@@ -1153,19 +1110,17 @@ export default function OwnerDashboard() {
       portfolio.tenants.find((record) => record.id === recordId)?.fullName ??
       portfolio.agreements.find((record) => record.id === recordId)?.agreementNumber ??
       "this record";
-    const deleteGuidance: Record<ModuleKey, string> = {
-      agreements: "This moves the agreement and its approval and terms snapshot to Deleted agreements. Its tenant and property stay, and this agreement year will not be generated again.",
-      tenants: "Tenants with agreements cannot be deleted. Archive their agreements first; the archived history remains available in Deleted agreements.",
-      assets: "Units with agreements or assigned tenants cannot be deleted. Archive their agreements first; the archived history remains available in Deleted agreements.",
+    const deleteGuidance: Partial<Record<ModuleKey, string>> = {
+      tenants: "Tenants with agreements cannot be deleted.",
+      assets: "Units with agreements or assigned tenants cannot be deleted.",
       buildings: "Delete this property’s units first.",
       companies: "Move or delete this company’s properties first.",
       terms: "Remove this heading from the Terms module.",
-      "deleted-agreements": "Archived agreements are read-only and cannot be deleted.",
     };
     const kind = kindByModule[selectedModule];
-    if (!kind) return;
-    const action = selectedModule === "agreements" ? "Archive" : "Delete";
-    if (!window.confirm(`${action} ${kind} “${recordName}”?\n\n${deleteGuidance[selectedModule]}${selectedModule === "agreements" ? "" : "\n\nThis cannot be undone."}`)) {
+    const guidance = deleteGuidance[selectedModule];
+    if (!kind || !guidance) return;
+    if (!window.confirm(`Delete ${kind} “${recordName}”?\n\n${guidance}\n\nThis cannot be undone.`)) {
       return;
     }
 
@@ -1195,29 +1150,27 @@ export default function OwnerDashboard() {
   }
 
   async function handleBulkDelete() {
-    if (deletingRecordId || bulkDeleting || selectedVisibleRecordIds.length === 0 || selectedModule === "terms") return;
+    if (deletingRecordId || bulkDeleting || selectedVisibleRecordIds.length === 0 || selectedModule === "terms" || selectedModule === "agreements") return;
 
     const kindByModule: Partial<Record<ModuleKey, FormKind>> = {
       companies: "company",
       buildings: "building",
       assets: "asset",
       tenants: "tenant",
-      agreements: "agreement",
     };
-    const deleteGuidance: Record<ModuleKey, string> = {
-      agreements: "This moves the selected agreements and their approval and terms snapshots to Deleted agreements. Tenants and properties stay, and those agreement years will not be generated again.",
-      tenants: "Tenants with agreements stay in place. Archive their agreements first; their history remains available in Deleted agreements.",
+    const deleteGuidance: Partial<Record<ModuleKey, string>> = {
+      tenants: "Tenants with agreements stay in place.",
       assets: "Units with agreements or assigned tenants cannot be deleted.",
       buildings: "Properties with units cannot be deleted.",
       companies: "Companies with properties cannot be deleted.",
       terms: "Remove terms from the Terms module.",
-      "deleted-agreements": "Archived agreements are read-only and cannot be deleted.",
     };
     const kind = kindByModule[selectedModule];
-    if (!kind) return;
+    const guidance = deleteGuidance[selectedModule];
+    if (!kind || !guidance) return;
     const count = selectedVisibleRecordIds.length;
     if (!window.confirm(
-      `${selectedModule === "agreements" ? "Archive" : "Delete"} ${count} selected ${kind}${count === 1 ? "" : "s"}?\n\n${deleteGuidance[selectedModule]}${selectedModule === "agreements" ? "" : "\n\nIf any selected record cannot be deleted, none will be removed. This cannot be undone."}`,
+      `Delete ${count} selected ${kind}${count === 1 ? "" : "s"}?\n\n${guidance}\n\nIf any selected record cannot be deleted, none will be removed. This cannot be undone.`,
     )) {
       return;
     }
@@ -1263,8 +1216,6 @@ export default function OwnerDashboard() {
         return portfolio.tenants.find((record) => record.id === selectedRecordId) ?? null;
       case "terms":
         return null;
-      case "deleted-agreements":
-        return portfolio.deletedAgreements.find((record) => record.id === selectedRecordId) ?? null;
       default:
         return portfolio.agreements.find((record) => record.id === selectedRecordId) ?? null;
     }
@@ -1272,10 +1223,6 @@ export default function OwnerDashboard() {
   const selectedAgreement =
     selectedModule === "agreements" && selectedRecord
       ? portfolio.agreements.find((agreement) => agreement.id === selectedRecordId) ?? null
-      : null;
-  const selectedArchivedAgreement =
-    selectedModule === "deleted-agreements" && selectedRecord
-      ? portfolio.deletedAgreements.find((agreement) => agreement.id === selectedRecordId) ?? null
       : null;
   const selectedAgreementAsset = selectedAgreement
     ? portfolio.assets.find((asset) => asset.id === selectedAgreement.assetId)
@@ -1392,7 +1339,6 @@ export default function OwnerDashboard() {
             { key: "assets", label: "Assets", icon: FileText },
             { key: "tenants", label: "Tenants", icon: Users },
             { key: "agreements", label: "Agreements", icon: FileText },
-            { key: "deleted-agreements", label: "Deleted agreements", icon: Clock3 },
             { key: "terms", label: "Terms", icon: BookOpenText },
           ].map(({ key, label, icon: Icon }) => (
             <button
@@ -1401,23 +1347,11 @@ export default function OwnerDashboard() {
               onClick={() => handleSelectModule(key as ModuleKey)}
               title={label}
               aria-label={label}
-              className={`mt-2 flex w-full items-center rounded-xl py-3 text-[12px] font-medium transition ${sidebarExpanded ? "gap-3 px-3 text-left" : "justify-center px-0 text-center"} ${!approvalModule && selectedModule === key ? "bg-[#e9f3eb] text-[#154b34]" : "text-white/70 hover:bg-white/[0.07] hover:text-white"}`}
+              className={`mt-2 flex w-full items-center rounded-xl py-3 text-[12px] font-medium transition ${sidebarExpanded ? "gap-3 px-3 text-left" : "justify-center px-0 text-center"} ${selectedModule === key ? "bg-[#e9f3eb] text-[#154b34]" : "text-white/70 hover:bg-white/[0.07] hover:text-white"}`}
             >
               <Icon size={16} /> {sidebarExpanded ? label : null}
             </button>
           ))}
-          {pendingOwnerApprovals.length > 0 ? (
-            <button
-              type="button"
-              onClick={openApprovalQueue}
-              title="Approve agreements"
-              aria-label="Approve agreements"
-              className={`mt-2 flex w-full items-center rounded-xl py-3 text-[12px] font-medium transition ${sidebarExpanded ? "gap-3 px-3 text-left" : "justify-center px-0 text-center"} ${approvalModule ? "bg-[#e9f3eb] text-[#154b34]" : "text-white/70 hover:bg-white/[0.07] hover:text-white"}`}
-            >
-              <FileText size={16} /> {sidebarExpanded ? "Approve agreements" : null}
-              {sidebarExpanded ? <span className="ml-auto rounded-full bg-white/15 px-2 py-0.5 text-[9px]">{pendingOwnerApprovals.length}</span> : null}
-            </button>
-          ) : null}
         </nav>
         <div className="border-t border-white/10 p-4">
           <a href="/owner/profile" onClick={() => setMobileMenu(false)} title="Profile" aria-label="Profile" className={`mb-2 flex w-full items-center rounded-xl py-2.5 text-[11px] text-white/65 transition hover:bg-white/[0.07] hover:text-white ${sidebarExpanded ? "gap-3 px-3" : "justify-center px-0"}`}><UserRound size={15} /> {sidebarExpanded ? "Profile" : null}</a>
@@ -1446,106 +1380,7 @@ export default function OwnerDashboard() {
               {deleteError}
             </p>
           ) : null}
-          {approvalModule ? (
-            <section className="rounded-2xl border border-[#e7ece7] bg-white shadow-[0_4px_20px_-12px_rgba(28,53,37,0.12)]">
-              <div className="border-b border-[#edf0ed] px-5 py-5 sm:px-6">
-                <h2 className="text-[20px] font-semibold text-[#203328]">Approve agreements</h2>
-                <p className="mt-1 text-[11px] text-[#819087]">Complete mandatory owner, tenant, property and unit details, then review rent, expiry, advance and terms. Existing agreements also appear here until they are re-approved.</p>
-                {selectedApprovalYear !== "all" ? (
-                  <div role="tablist" aria-label={`${selectedApprovalYear} approval buildings`} className="mt-4 flex gap-2 overflow-x-auto">
-                    {approvalBuildings.map((building) => (
-                      <button
-                        key={building.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={selectedApprovalBuildingId === building.id}
-                        onClick={() => setSelectedApprovalBuildingId((current) => current === building.id ? "" : building.id)}
-                        className={`shrink-0 rounded-lg px-3 py-2 text-[10px] font-semibold ${selectedApprovalBuildingId === building.id ? "bg-[#176b4b] text-white" : "border border-[#dfe8e1] bg-white text-[#355942]"}`}
-                      >
-                        {building.name} ({building.approvalCount})
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-              {selectedApprovalYear === "all" && approvalYears.length ? (
-                <div aria-label="Approval agreement years" className="grid gap-3 p-5 sm:grid-cols-2 sm:p-6 lg:grid-cols-3">
-                  {approvalYears.map((year) => {
-                    const count = pendingOwnerApprovals.filter(
-                      (agreement) => getAgreementYear(agreement.startDate) === year,
-                    ).length;
-                    return (
-                      <button
-                        key={year}
-                        type="button"
-                        onClick={() => {
-                          setSelectedApprovalYear(year);
-                          setSelectedApprovalBuildingId("");
-                        }}
-                        className="group flex min-h-28 items-center justify-between rounded-2xl border border-[#e3eae4] bg-gradient-to-br from-white to-[#f7faf7] p-5 text-left shadow-[0_4px_20px_-16px_rgba(28,53,37,0.2)] transition hover:-translate-y-0.5 hover:border-[#b9d6c3] hover:shadow-md sm:p-6"
-                      >
-                        <span>
-                          <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-[#849188]">Approval year</span>
-                          <span className="mt-2 block text-[26px] font-semibold tracking-[-0.04em] text-[#176b4b]">{year}</span>
-                        </span>
-                        <span className="rounded-full bg-[#eaf3ec] px-3 py-1.5 text-[11px] font-semibold text-[#315b41] group-hover:bg-[#dcebe0]">
-                          {count} {count === 1 ? "agreement" : "agreements"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {selectedApprovalYear !== "all" && visibleOwnerApprovals.length ? (
-                <div className="divide-y divide-[#f0f2f0]">
-                  {visibleOwnerApprovals.map((agreement) => {
-                    const tenant = portfolio.tenants.find((entry) => entry.id === agreement.tenantId);
-                    const asset = portfolio.assets.find((entry) => entry.id === agreement.assetId);
-                    const building = asset
-                      ? portfolio.buildings.find((entry) => entry.id === asset.buildingId)
-                      : null;
-                    return (
-                      <article key={agreement.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                        <div>
-                          <h3 className="text-[12px] font-semibold text-[#294034]">{tenant?.fullName ?? "Tenant"} · {agreement.agreementNumber}</h3>
-                          <p className="mt-1 text-[10px] text-[#79867e]">{asset ? `${asset.name} · ${asset.unitNumber}` : "Property"}{building ? ` · ${building.name}` : ""} · ₹{agreement.monthlyRent.toLocaleString("en-IN")}/month</p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              aria-label={`Download PDF for ${agreement.agreementNumber}`}
-                              title="Download agreement PDF"
-                              onClick={() => void downloadAgreementDocument(agreement.id, "pdf")}
-                              className="inline-flex size-8 items-center justify-center rounded-lg border border-[#dfe9e1] bg-white text-[#286244] transition hover:bg-[#eff6f0] focus:outline-none focus:ring-2 focus:ring-[#8cbd9b]"
-                            >
-                              <FileDown size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Download Word document for ${agreement.agreementNumber}`}
-                              title="Download agreement Word document"
-                              onClick={() => void downloadAgreementDocument(agreement.id, "word")}
-                              className="inline-flex size-8 items-center justify-center rounded-lg border border-[#dfe9e1] bg-white text-[#286244] transition hover:bg-[#eff6f0] focus:outline-none focus:ring-2 focus:ring-[#8cbd9b]"
-                            >
-                              <FileText size={15} />
-                            </button>
-                          </div>
-                          <button type="button" onClick={() => openAgreementReview(agreement.id)} className="h-9 rounded-lg bg-[#176b4b] px-4 text-[10px] font-semibold text-white hover:bg-[#10583c]">
-                            {agreement.status === "ACTIVE" ? "Re-review & approve" : "Review agreement"}
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              ) : selectedApprovalYear !== "all" ? (
-                <p className="px-5 py-8 text-[12px] text-[#849188]">There are no agreements awaiting approval for {selectedApprovalYear}.</p>
-              ) : !approvalYears.length ? (
-                <p className="px-5 py-8 text-[12px] text-[#849188]">There are no agreements awaiting owner approval.</p>
-              ) : null}
-            </section>
-          ) : selectedModule === "terms" ? (
+          {selectedModule === "terms" ? (
             <OwnerTermsManager
               templates={portfolio.termsTemplates}
               selectedTemplateId={selectedRecordId}
@@ -1553,49 +1388,6 @@ export default function OwnerDashboard() {
               onBack={() => syncModuleUrl("terms")}
               onRefresh={loadPortfolio}
             />
-          ) : selectedArchivedAgreement ? (
-            <article className="overflow-hidden rounded-2xl border border-[#e7ece7] bg-white shadow-[0_4px_20px_-12px_rgba(28,53,37,0.12)]">
-              <div className="flex flex-col justify-between gap-3 border-b border-[#edf0ed] px-5 py-4 sm:flex-row sm:items-center sm:px-6">
-                <div>
-                  <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#6b8a76]">Read-only archive · archived {shortDate(selectedArchivedAgreement.archivedAt)}</p>
-                  <h2 className="mt-1 text-[20px] font-semibold tracking-[-0.04em] text-[#17271e]">{selectedArchivedAgreement.agreementNumber}</h2>
-                  <p className="mt-1 text-[10px] text-[#718078]">{selectedArchivedAgreement.tenantName} · {selectedArchivedAgreement.assetName} · Unit {selectedArchivedAgreement.unitNumber}</p>
-                </div>
-                <button type="button" onClick={() => syncModuleUrl("deleted-agreements")} className="h-9 rounded-lg border border-[#dfe8e1] bg-[#f5f8f5] px-3 text-[10px] font-semibold text-[#355942]">Back to archive</button>
-              </div>
-              <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
-                <DetailField label="Agreement year" value={String(selectedArchivedAgreement.agreementYear)} />
-                <DetailField label="Status when archived" value={selectedArchivedAgreement.status} />
-                <DetailField label="Tenant" value={selectedArchivedAgreement.tenantName} />
-                <DetailField label="Tenant mobile" value={selectedArchivedAgreement.tenantMobileNumber ? `+${selectedArchivedAgreement.tenantMobileNumber}` : "—"} />
-                <DetailField label="Asset type" value={selectedArchivedAgreement.assetType} />
-                <DetailField label="Building" value={selectedArchivedAgreement.buildingName} />
-                <DetailField label="Building address" value={[selectedArchivedAgreement.buildingAddress, selectedArchivedAgreement.city, selectedArchivedAgreement.state].filter(Boolean).join(", ") || "—"} />
-                <DetailField label="Start date" value={shortDate(selectedArchivedAgreement.startDate)} />
-                <DetailField label="End date" value={shortDate(selectedArchivedAgreement.endDate)} />
-                <DetailField label="Monthly rent" value={`₹${selectedArchivedAgreement.monthlyRent.toLocaleString("en-IN")}`} />
-                <DetailField label="Security deposit" value={`₹${selectedArchivedAgreement.securityDeposit.toLocaleString("en-IN")}`} />
-                <DetailField label="Owner approved" value={selectedArchivedAgreement.ownerApprovedAt ? shortDate(selectedArchivedAgreement.ownerApprovedAt) : "Not approved"} />
-                <DetailField label="Additional terms" value={selectedArchivedAgreement.terms || "—"} />
-                <DetailField label="Additional important terms" value={selectedArchivedAgreement.importantTerms || "—"} />
-              </div>
-              <div className="border-t border-[#edf0ed] p-5 sm:p-6">
-                <h3 className="text-[13px] font-semibold text-[#203328]">Mapped agreement terms</h3>
-                {dedupeAgreementTermGroups(selectedArchivedAgreement.templateTerms).flatMap((group) => group.items).length ? (
-                  <ol className="mt-3 space-y-2">
-                    {dedupeAgreementTermGroups(selectedArchivedAgreement.templateTerms).flatMap((group) => group.items).map((item, index) => (
-                      <li key={item.id} className="flex items-start gap-3 rounded-xl border border-[#e7ece7] bg-[#fbfcfb] p-3">
-                        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-[#e9f3eb] text-[10px] font-bold text-[#176b4b]">{index + 1}</span>
-                        <span className="text-[11px] leading-5 text-[#53675a]">
-                          {item.importantObligation ? <strong className="mb-1 block text-[9px] uppercase tracking-wide text-[#805b13]">Important obligation</strong> : null}
-                          {item.text}
-                        </span>
-                      </li>
-                    ))}
-                  </ol>
-                ) : <p className="mt-3 text-[11px] text-[#849188]">No mapped reusable terms were saved with this snapshot.</p>}
-              </div>
-            </article>
           ) : selectedAgreement && !recordEditMode ? (
             <article className="rounded-2xl border border-[#e7ece7] bg-white shadow-[0_4px_20px_-12px_rgba(28,53,37,0.12)]">
               <div className="flex flex-col justify-between gap-3 border-b border-[#edf0ed] px-5 py-4 sm:flex-row sm:items-center sm:px-6">
@@ -1611,9 +1403,8 @@ export default function OwnerDashboard() {
                 </div>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => openAgreementReview(selectedAgreement.id)} className="rounded-lg border border-[#dfe8e1] bg-[#f7faf7] px-3 py-2 text-[10px] font-semibold text-[#355942]">
-                    {selectedAgreement.status === "DRAFT" ? "Review & approve" : "Edit & re-approve"}
+                    Edit agreement
                   </button>
-                  <button type="button" onClick={() => void handleDeleteRecord(selectedAgreement.id)} disabled={deletingRecordId !== null} className="rounded-lg border border-[#f0d9d2] bg-[#fff8f7] px-3 py-2 text-[10px] font-semibold text-[#9a4a3d] disabled:cursor-not-allowed disabled:opacity-60">Archive</button>
                   <button
                     type="button"
                     onClick={() => syncModuleUrl("agreements", null, selectedAgreementYear)}
@@ -1730,9 +1521,6 @@ export default function OwnerDashboard() {
                   </div>
                 ) : null}
               </div>
-              <div className="grid gap-3 border-t border-[#edf0ed] bg-[#fbfcfb] p-5 sm:grid-cols-2 sm:p-6">
-                <AgreementApprovalStatus label="Owner approved" value={selectedAgreement.ownerApprovedAt} status={selectedAgreement.status} />
-              </div>
             </article>
           ) : selectedTenant && !recordEditMode ? (
             <section className="rounded-2xl border border-[#e7ece7] bg-white shadow-[0_4px_20px_-12px_rgba(28,53,37,0.12)]">
@@ -1741,7 +1529,14 @@ export default function OwnerDashboard() {
                   <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#6b8a76]">Tenant</p>
                   <h2 className="mt-1 text-[20px] font-semibold tracking-[-0.04em] text-[#17271e]">{selectedTenant.fullName}</h2>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openTenantAssetAssignment}
+                    className="rounded-lg bg-[#176b4b] px-3 py-2 text-[10px] font-semibold text-white hover:bg-[#12583e]"
+                  >
+                    Assign asset
+                  </button>
                   <button type="button" onClick={startRecordEdit} className="rounded-lg border border-[#dfe8e1] bg-[#f7faf7] px-3 py-2 text-[10px] font-semibold text-[#355942]">Edit</button>
                   <button
                     type="button"
@@ -1787,7 +1582,7 @@ export default function OwnerDashboard() {
                       </span>
                     </div>
                     <p className="mt-1 max-w-2xl text-[9px] leading-4 text-[#7b8980]">
-                      Anyone with this link can view tenant contact and KYC details, assigned properties, and current agreement, rent, deposit, approval, and terms information. The link works until you disable or regenerate it.
+                      Anyone with this link can view tenant contact and KYC details, assigned properties, and current agreement details. The link works until you disable or regenerate it.
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-2">
@@ -1851,14 +1646,14 @@ export default function OwnerDashboard() {
                       <div className="flex flex-col gap-3 border-b border-[#edf0ed] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                         <div>
                           <h3 className="text-[14px] font-semibold text-[#203328]">Assigned assets</h3>
-                          <p className="mt-1 text-[10px] text-[#849188]">Select assets here to create one combined agreement for approval.</p>
+                          <p className="mt-1 text-[10px] text-[#849188]">Select assets here to create one combined agreement.</p>
                         </div>
                         {selectedTenantMergeAssets.length >= 2 ? (
                           <button
                             type="button"
                             disabled={agreementMergeBusy || selectedTenantMergeAgreements.length !== selectedTenantMergeAssets.length}
                             onClick={() => void mergeAgreements(selectedTenantMergeAgreements, selectedTenantMergeAssets)}
-                            title="Cancel the selected assets' current agreements and create one combined draft for approval."
+                            title="Cancel the selected assets' current agreements and create one combined agreement."
                             className="h-9 shrink-0 rounded-lg bg-[#176b4b] px-3 text-[10px] font-semibold text-white hover:bg-[#12583e] disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             {agreementMergeBusy ? "Working..." : `Create one agreement · ${selectedTenantMergeAssets.length} assets`}
@@ -1873,7 +1668,7 @@ export default function OwnerDashboard() {
                         ),
                       ) ? (
                         <p className="px-5 pb-3 text-[10px] text-[#849188] sm:px-6">
-                          An asset needs an active or draft agreement before it can be combined. Assets already in a combined agreement can be split from this list.
+                          An asset needs an active agreement before it can be combined. Assets already in a combined agreement can be split from this list.
                         </p>
                       ) : null}
                       {agreementMergeError ? <p role="alert" className="mx-5 mb-3 rounded-lg bg-[#fff4ed] px-3 py-2 text-[10px] text-[#995634] sm:mx-6">{agreementMergeError}</p> : null}
@@ -2235,14 +2030,14 @@ export default function OwnerDashboard() {
               <div className="flex flex-col justify-between gap-2 border-b border-[#edf0ed] px-4 py-3 sm:flex-row sm:items-center sm:px-5">
                 <h2 className="text-[20px] font-semibold tracking-[-0.04em] text-[#17271e]">{selectedDetail.title}</h2>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  {selectedVisibleRecordIds.length > 0 ? (
+                  {selectedModule !== "agreements" && selectedVisibleRecordIds.length > 0 ? (
                     <button
                       type="button"
                       onClick={() => void handleBulkDelete()}
                       disabled={bulkDeleting || deletingRecordId !== null}
                       className="h-9 rounded-lg border border-[#f0d9d2] bg-[#fff8f7] px-3 text-[11px] font-semibold text-[#9a4a3d] transition hover:bg-[#fff0ee] disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      {bulkDeleting ? (selectedModule === "agreements" ? "Archiving..." : "Deleting...") : `${selectedModule === "agreements" ? "Archive" : "Delete"} selected (${selectedVisibleRecordIds.length})`}
+                      {bulkDeleting ? "Deleting..." : `Delete selected (${selectedVisibleRecordIds.length})`}
                     </button>
                   ) : null}
                   {selectedModule === "agreements" && selectedAgreementYear !== null && (
@@ -2317,6 +2112,16 @@ export default function OwnerDashboard() {
 
               {selectedModule === "tenants" && !loading && !error && (
                 <div className="flex gap-2 overflow-x-auto border-b border-[#edf0ed] bg-[#fbfcfb] px-4 py-2.5">
+                  <button
+                    type="button"
+                    aria-pressed={selectedTenantBuildingId === "__unassigned"}
+                    onClick={() => setSelectedTenantBuildingId((current) => current === "__unassigned" ? "" : "__unassigned")}
+                    className={`shrink-0 rounded-lg px-3 py-1.5 text-[10px] font-semibold transition ${selectedTenantBuildingId === "__unassigned" ? "bg-[#176b4b] text-white" : "border border-[#dfe8e1] bg-white text-[#355942] hover:bg-[#eff5f0]"}`}
+                  >
+                    Unassigned tenants <span className={selectedTenantBuildingId === "__unassigned" ? "opacity-80" : "text-[#849188]"}>
+                      ({portfolio.tenants.filter((tenant) => tenant.assetIds.length === 0).length})
+                    </span>
+                  </button>
                   {portfolio.buildings.map((building) => {
                     const tenantCount = portfolio.tenants.filter((tenant) => tenant.assetIds.some((assetId) =>
                       portfolio.assets.some((asset) => asset.id === assetId && asset.buildingId === building.id),
@@ -2388,16 +2193,6 @@ export default function OwnerDashboard() {
               ) : selectedModule === "agreements" && selectedAgreementYear === null ? (
                 agreementYears.length ? (
                   <>
-                    <div className="flex justify-end border-b border-[#edf0ed] px-5 py-3 sm:px-6">
-                      <button
-                        type="button"
-                        onClick={toggleVisibleSelection}
-                        aria-pressed={allVisibleRecordsSelected}
-                        className="rounded-lg border border-[#dfe8e1] bg-[#f7faf7] px-3 py-2 text-[11px] font-semibold text-[#355942] transition hover:bg-[#edf5ee]"
-                      >
-                        {allVisibleRecordsSelected ? "Clear agreement selection" : "Select all agreements"}
-                      </button>
-                    </div>
                     <div aria-label="Agreement years" className="grid gap-3 p-5 sm:grid-cols-2 sm:p-6 lg:grid-cols-3">
                       {agreementYears.map((year) => {
                         const count = portfolio.agreements.filter(
@@ -2432,26 +2227,6 @@ export default function OwnerDashboard() {
                   {selectedModule === "agreements" && selectedAgreementYear !== null && (
                     <div className="flex flex-col justify-between gap-3 border-b border-[#edf0ed] bg-[#fbfcfb] px-5 py-3 sm:flex-row sm:items-center sm:px-6">
                       <p className="text-[12px] font-semibold text-[#315b41]">{selectedAgreementYear} agreements</p>
-                      <div role="tablist" aria-label="Filter agreements by approval status" className="flex gap-2">
-                        {([
-                          ["approved", "Approved", approvedAgreementCount],
-                          ["not-approved", "Not approved", agreementYearRows.length - approvedAgreementCount],
-                        ] as const).map(([filter, label, count]) => (
-                          <button
-                            key={filter}
-                            type="button"
-                            role="tab"
-                            aria-selected={agreementApprovalFilter === filter}
-                            onClick={() => {
-                              setAgreementApprovalFilter(filter);
-                              setRecordSelection({ scope: selectionScope, ids: [] });
-                            }}
-                            className={`rounded-lg px-3 py-1.5 text-[10px] font-semibold transition ${agreementApprovalFilter === filter ? "bg-[#176b4b] text-white" : "border border-[#dfe8e1] bg-white text-[#355942] hover:bg-[#eff5f0]"}`}
-                          >
-                            {label} <span className={agreementApprovalFilter === filter ? "ml-1 opacity-80" : "ml-1 text-[#849188]"}>({count})</span>
-                          </button>
-                        ))}
-                      </div>
                     </div>
                   )}
                   {displayRows.length ? (
@@ -2459,7 +2234,7 @@ export default function OwnerDashboard() {
                       <table aria-label={`${selectedDetail.title} report`} className="w-full min-w-[760px] border-collapse text-left">
                         <thead className="bg-[#f7faf7] text-[9px] font-semibold uppercase tracking-[0.1em] text-[#718078]">
                           <tr>
-                            {selectedModule !== "deleted-agreements" ? (
+                            {selectedModule !== "agreements" ? (
                               <th scope="col" className="w-12 px-4 py-3">
                                 <input
                                   type="checkbox"
@@ -2491,7 +2266,7 @@ export default function OwnerDashboard() {
                               }}
                               className="cursor-pointer text-[11px] text-[#33473a] transition hover:bg-[#f7faf7] focus:bg-[#f7faf7] focus:outline-none"
                             >
-                              {selectedModule !== "deleted-agreements" ? (
+                              {selectedModule !== "agreements" ? (
                                 <td className="px-4 py-4">
                                   <input
                                     type="checkbox"
@@ -2616,7 +2391,7 @@ export default function OwnerDashboard() {
                 </label>
                 <TextField label="Agreement start date (optional)" name="startDate" value={form.startDate ?? ""} placeholder="" type="date" required={false} setForm={setForm} />
                 <p className="mt-3 text-[10px] text-[#849188]">Tenants without a mobile number can be recorded, but cannot sign in until one is added.</p>
-                <p className="mt-2 text-[10px] text-[#849188]">Tenant name is the only required field. Select both an asset and agreement start date to also create an unsigned draft using that asset&apos;s configured duration.</p>
+                <p className="mt-2 text-[10px] text-[#849188]">Tenant name is the only required field. Select both an asset and agreement start date to create an agreement using that asset&apos;s configured duration.</p>
               </>}
               {formKind === "agreement" && <>
                 <label className="block text-[10px] font-semibold text-[#465a4c]">Asset<select required value={form.assetId ?? ""} onChange={(event) => {
@@ -2628,7 +2403,7 @@ export default function OwnerDashboard() {
                     startDate: asset?.agreementStartDate?.slice(0, 10) ?? current.startDate ?? `${new Date().getFullYear() + 1}-01-01`,
                   }));
                 }} className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"><option value="">Select asset</option>{portfolio.assets.map((asset) => <option key={asset.id} value={asset.id}>{asset.name} · {asset.unitNumber}</option>)}</select></label>
-                <label className="mt-3 block text-[10px] font-semibold text-[#465a4c]">Tenant<select required value={form.tenantId ?? ""} onChange={(event) => setForm((current) => ({ ...current, tenantId: event.target.value }))} className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"><option value="">Select tenant</option>{portfolio.tenants.filter((tenant) => tenant.assetIds.includes(form.assetId ?? "")).map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.fullName}{tenant.mobileNumber ? ` · +${tenant.mobileNumber}` : ""}</option>)}</select></label>
+                <label className="mt-3 block text-[10px] font-semibold text-[#465a4c]">Tenant<select required value={form.tenantId ?? ""} onChange={(event) => setForm((current) => ({ ...current, tenantId: event.target.value }))} className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"><option value="" disabled>{portfolio.tenants.filter((tenant) => tenant.assetIds.includes(form.assetId ?? "")).length ? "Select tenant" : "No tenant assigned to this asset"}</option>{portfolio.tenants.filter((tenant) => tenant.assetIds.includes(form.assetId ?? "")).map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.fullName}{tenant.mobileNumber ? ` · +${tenant.mobileNumber}` : ""}</option>)}</select></label>
                 <label className="mt-3 block text-[10px] font-semibold text-[#465a4c]">Agreement start date<input required type="date" value={form.startDate ?? ""} onChange={(event) => setForm((current) => ({ ...current, startDate: event.target.value }))} className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]" /></label>
                 <p className="mt-2 rounded-lg bg-[#f7faf7] px-3 py-2.5 text-[10px] text-[#55705f]">Agreement end date: <strong>{form.startDate && formAgreementAsset ? addAgreementDuration(form.startDate, formAgreementAsset.agreementDurationUnit, formAgreementAsset.agreementDurationValue) ?? "Choose a valid start date" : "Choose a start date"}</strong> · {formAgreementAsset?.agreementDurationValue ?? 11} {formAgreementAsset?.agreementDurationUnit === "YEAR" ? "years" : "months"}. Only one agreement is allowed for the same tenant, asset, and year.</p>
                 <label className="mt-3 block text-[10px] font-semibold text-[#465a4c]">Additional terms or notes (optional)<textarea rows={3} maxLength={2000} value={form.terms ?? ""} onChange={(event) => setForm((current) => ({ ...current, terms: event.target.value }))} placeholder="Additional agreed terms..." className="mt-1.5 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 py-2 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]" /></label>
@@ -2639,6 +2414,107 @@ export default function OwnerDashboard() {
           </section>
         </div>
       )}
+      {tenantAssetAssignmentOpen && selectedTenant ? (
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[#10281c]/45 p-4 backdrop-blur-[2px]">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tenant-asset-assignment-title"
+            className="my-auto w-full max-w-[480px] rounded-2xl bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#edf0ed] px-6 py-5">
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#6b8a76]">Tenant assignment</p>
+                <h3 id="tenant-asset-assignment-title" className="mt-1 text-[17px] font-semibold text-[#203328]">
+                  Assign an asset to {selectedTenant.fullName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close assignment"
+                onClick={() => setTenantAssetAssignmentOpen(false)}
+                className="grid size-8 place-items-center rounded-lg text-[#809087] hover:bg-[#f1f5f1]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={assignTenantAsset} className="px-6 py-5">
+              {(() => {
+                const availableAssets = portfolio.assets.filter(
+                  (asset) => !portfolio.tenants.some((tenant) => tenant.assetIds.includes(asset.id)),
+                );
+                return availableAssets.length ? (
+                  <>
+                    <label className="block text-[10px] font-semibold text-[#465a4c]">
+                      Available asset
+                      <select
+                        required
+                        value={tenantAssetAssignmentId}
+                        onChange={(event) => {
+                          const asset = availableAssets.find((entry) => entry.id === event.target.value);
+                          setTenantAssetAssignmentId(event.target.value);
+                          setTenantAssetAssignmentStartDate(
+                            asset?.agreementStartDate?.slice(0, 10) || getLocalDateInputValue(),
+                          );
+                        }}
+                        className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"
+                      >
+                        <option value="">Select asset</option>
+                        {availableAssets.map((asset) => {
+                          const building = portfolio.buildings.find((entry) => entry.id === asset.buildingId);
+                          return (
+                            <option key={asset.id} value={asset.id}>
+                              {asset.name} · {asset.unitNumber}{building ? ` · ${building.name}` : ""}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
+                    <label className="mt-4 block text-[10px] font-semibold text-[#465a4c]">
+                      Agreement start date
+                      <input
+                        required
+                        type="date"
+                        value={tenantAssetAssignmentStartDate}
+                        onChange={(event) => setTenantAssetAssignmentStartDate(event.target.value)}
+                        className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"
+                      />
+                    </label>
+                    <p className="mt-3 rounded-lg bg-[#f7faf7] px-3 py-2.5 text-[10px] leading-4 text-[#55705f]">
+                      Assigning this asset will automatically create an active rental agreement.
+                    </p>
+                  </>
+                ) : (
+                  <p className="rounded-lg bg-[#f7faf7] px-3 py-3 text-[11px] text-[#718078]">
+                    No vacant assets are available to assign.
+                  </p>
+                );
+              })()}
+              {tenantAssetAssignmentError ? (
+                <p role="alert" className="mt-4 rounded-lg bg-[#fff4ed] px-3 py-2 text-[11px] text-[#995634]">
+                  {tenantAssetAssignmentError}
+                </p>
+              ) : null}
+              <div className="mt-6 flex justify-end gap-2 border-t border-[#edf0ed] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setTenantAssetAssignmentOpen(false)}
+                  className="h-10 rounded-lg border border-[#e3e9e4] px-4 text-[11px] font-semibold text-[#58695e]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={tenantAssetAssignmentSaving || !tenantAssetAssignmentId}
+                  className="h-10 rounded-lg bg-[#176b4b] px-4 text-[11px] font-semibold text-white disabled:opacity-60"
+                >
+                  {tenantAssetAssignmentSaving ? "Assigning..." : "Assign & create agreement"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      ) : null}
       {reviewingAgreementId ? (() => {
         const agreement = portfolio.agreements.find((entry) => entry.id === reviewingAgreementId);
         if (!agreement) return null;
@@ -2646,7 +2522,7 @@ export default function OwnerDashboard() {
         const asset = portfolio.assets.find((entry) => entry.id === agreement.assetId);
         const building = asset ? portfolio.buildings.find((entry) => entry.id === asset.buildingId) : null;
         return (
-          <AgreementApprovalWizard
+          <AgreementDetailsEditor
             agreement={agreement as ReviewableAgreement}
             party="OWNER"
             owner={portfolio.owner}
@@ -2663,7 +2539,7 @@ export default function OwnerDashboard() {
             wardNumber={asset?.ward}
             roomNumber={asset?.roomNumber}
             onClose={() => setReviewingAgreementId(null)}
-            onApproved={() => {
+            onSaved={() => {
               setReviewingAgreementId(null);
               void loadPortfolio();
             }}
@@ -3072,27 +2948,6 @@ function AgreementMetric({ label, value }: { label: string; value: string }) {
   );
 }
 
-function AgreementApprovalStatus({
-  label,
-  value,
-  status,
-}: {
-  label: string;
-  value?: string | null;
-  status?: string;
-}) {
-  return (
-    <div className="rounded-xl border border-[#e7ece7] bg-white px-4 py-3">
-      <p className="text-[9px] font-bold uppercase tracking-[0.1em] text-[#829087]">{label}</p>
-      <p className="mt-1 text-[11px] text-[#31483a]">
-        {value
-          ? new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
-          : status === "DRAFT" ? "Awaiting approval" : "Not recorded for this agreement"}
-      </p>
-    </div>
-  );
-}
-
 function AgreementStatusBadge({ status }: { status: AgreementStatus | null }) {
   const colorClass = status === "Expired"
     ? "bg-[#fff0ee] text-[#a8322a]"
@@ -3100,10 +2955,8 @@ function AgreementStatusBadge({ status }: { status: AgreementStatus | null }) {
       ? "bg-[#fff0ee] text-[#a8322a]"
     : status === "Expiring soon"
       ? "bg-[#fff7e8] text-[#9a6500]"
-      : status === "Active" || status === "Approved"
+      : status === "Active"
         ? "bg-[#eaf5ed] text-[#286244]"
-        : status === "Awaiting owner approval" || status === "Owner approved"
-          ? "bg-[#fff7e8] text-[#9a6500]"
         : "bg-[#f1f4f1] text-[#849188]";
 
   return (

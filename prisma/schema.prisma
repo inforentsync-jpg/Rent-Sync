@@ -101,7 +101,7 @@ model Asset {
 
 model Tenant {
   id                        String                      @id @default(cuid())
-  ownerId                   String
+  ownerId                   String?
   fullName                  String                      @db.VarChar(120)
   mobileNumber              String?                     @unique @db.VarChar(15)
   businessName              String?                     @db.VarChar(160)
@@ -122,7 +122,7 @@ model Tenant {
   passwordHash              String?
   createdAt                 DateTime                    @default(now())
   updatedAt                 DateTime                    @updatedAt
-  owner                     PropertyOwner               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner                     PropertyOwner?              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   assets                    AssetTenant[]
   agreements                RentalAgreement[]
   renewalDismissals         AgreementRenewalDismissal[]

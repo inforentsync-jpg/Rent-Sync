@@ -138,7 +138,7 @@ export async function getOwnerAgreementPdfData(mobileNumber: string, id: string)
     endDate: dateOnly(agreement.endDate),
     monthlyRent: agreement.monthlyRent,
     securityDeposit: agreement.securityDeposit,
-    isDraft: agreement.status === "DRAFT",
+    isDraft: false,
     ownerName: owner.fullName,
     ownerMobile: owner.mobileNumber,
     ownerAadhaar: owner.aadhaarNumber ?? null,

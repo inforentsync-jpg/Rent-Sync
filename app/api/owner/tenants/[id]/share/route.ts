@@ -1,9 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/database";
 import { getOwnerSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
-import { encryptTenantShareToken } from "@/lib/tenant-share-token";
+import { createTenantShareToken } from "@/lib/tenant-share-token";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -31,13 +30,12 @@ export async function POST(_request: Request, { params }: RouteContext) {
     const tenant = await getOwnedTenant(id, session.mobileNumber);
     if (!tenant) return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
 
-    const token = randomBytes(32).toString("base64url");
-    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const { token, tokenHash, tokenEncrypted } = createTenantShareToken();
     await prisma.tenant.update({
       where: { id: tenant.id },
       data: {
         publicShareTokenHash: tokenHash,
-        publicShareTokenEncrypted: encryptTenantShareToken(token),
+        publicShareTokenEncrypted: tokenEncrypted,
       },
       select: { id: true },
     });

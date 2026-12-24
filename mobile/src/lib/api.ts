@@ -185,12 +185,12 @@ export function updateOwnerProfile<T>(
   });
 }
 
-export function approveAgreement<T>(
+export function saveAgreementDetails<T>(
   session: MobileSession,
   agreementId: string,
   body: Record<string, unknown>,
 ) {
-  return authenticatedRequest<T>(session, `/api/agreements/${encodeURIComponent(agreementId)}/approval`, {
+  return authenticatedRequest<T>(session, `/api/agreements/${encodeURIComponent(agreementId)}/details`, {
     method: "PATCH",
     body,
   });

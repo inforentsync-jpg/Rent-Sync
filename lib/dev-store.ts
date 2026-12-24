@@ -155,31 +155,6 @@ type DevStore = {
   dismissedAgreementRenewals: string[];
 };
 
-function markDevAgreementsForReview(
-  store: DevStore,
-  predicate: (agreement: DevAgreement) => boolean,
-) {
-  const affected = store.agreements.filter((agreement) =>
-    !agreement.mergedIntoAgreementId &&
-    (agreement.status === "ACTIVE" || agreement.status === "DRAFT") &&
-    predicate(agreement),
-  );
-  const affectedIds = new Set(affected.map(({ id }) => id));
-  for (const agreement of affected) {
-    agreement.status = "DRAFT";
-    agreement.ownerApprovedAt = null;
-    agreement.tenantApprovedAt = null;
-    agreement.mandatoryDetailsApprovedAt = null;
-  }
-  for (const agreement of store.agreements) {
-    if (!agreement.mergedIntoAgreementId || !affectedIds.has(agreement.mergedIntoAgreementId)) continue;
-    agreement.mergedOriginalStatus = "DRAFT";
-    agreement.mergedOriginalOwnerApprovedAt = null;
-    agreement.mergedOriginalTenantApprovedAt = null;
-    agreement.mergedOriginalMandatoryDetailsApprovedAt = null;
-  }
-}
-
 function syncDevAgreementAmountsFromAssets(store: DevStore, assetIds: Set<string>) {
   const affected = store.agreements.filter((agreement) =>
     !agreement.mergedIntoAgreementId &&
@@ -501,33 +476,6 @@ export function updateDevOwnerProfile(
   return withStore(async (store) => {
     const owner = store.owners.find((entry) => entry.mobileNumber === mobileNumber);
     if (!owner) return null;
-    const agreementDetailsChanged =
-      owner.fullName !== fullName ||
-      (agreementDetails !== undefined && (
-        owner.aadhaarNumber !== agreementDetails.aadhaarNumber ||
-        owner.fullAddress !== agreementDetails.fullAddress ||
-        owner.addressLine1 !== agreementDetails.addressLine1 ||
-        owner.addressLine2 !== agreementDetails.addressLine2 ||
-        owner.district !== agreementDetails.district ||
-        owner.state !== agreementDetails.state ||
-        owner.city !== agreementDetails.city ||
-        owner.postalCode !== agreementDetails.postalCode ||
-        owner.fatherName !== agreementDetails.fatherName
-      ));
-    if (agreementDetailsChanged) {
-      const ownerBuildingIds = new Set(
-        store.buildings.filter((building) => building.ownerId === owner.id).map((building) => building.id),
-      );
-      const ownerAssetIds = new Set(
-        store.assets.filter((asset) => ownerBuildingIds.has(asset.buildingId)).map((asset) => asset.id),
-      );
-      markDevAgreementsForReview(store, (agreement) =>
-        ownerAssetIds.has(agreement.assetId) ||
-        store.agreements.some(
-          (member) => member.mergedIntoAgreementId === agreement.id && ownerAssetIds.has(member.assetId),
-        ),
-      );
-    }
     owner.fullName = fullName;
     owner.email = email;
     for (const building of store.buildings) {
@@ -595,28 +543,24 @@ export function getDevOwnerPortfolio(mobileNumber: string) {
           .map((entry) => entry.assetId))],
       }));
     const deletedAgreements = store.archivedAgreements.filter((entry) => entry.ownerId === owner.id);
-    const assetsWithApprovedAdvance = assets.map((asset) => {
-      const latestApprovedAgreement = agreements
+    const assetsWithAgreementAdvance = assets.map((asset) => {
+      const latestAgreement = agreements
         .filter((agreement) =>
           agreement.assetId === asset.id &&
           !agreement.mergedIntoAgreementId &&
-          agreement.status === "ACTIVE" &&
-          agreement.ownerApprovedAt !== null &&
-          agreement.ownerApprovedAt !== undefined,
+          agreement.status === "ACTIVE",
         )
         .sort((left, right) => {
           const yearDifference = right.agreementYear - left.agreementYear;
           if (yearDifference !== 0) return yearDifference;
-          const leftApproved = left.ownerApprovedAt ? new Date(left.ownerApprovedAt).getTime() : 0;
-          const rightApproved = right.ownerApprovedAt ? new Date(right.ownerApprovedAt).getTime() : 0;
-          return rightApproved - leftApproved;
+          return new Date(right.startDate).getTime() - new Date(left.startDate).getTime();
         })[0];
       return {
         ...asset,
-        securityDeposit: latestApprovedAgreement?.securityDeposit ?? asset.securityDeposit,
+        securityDeposit: latestAgreement?.securityDeposit ?? asset.securityDeposit,
       };
     });
-    return { owner, companies, buildings, assets: assetsWithApprovedAdvance, tenants, agreements, deletedAgreements };
+    return { owner, companies, buildings, assets: assetsWithAgreementAdvance, tenants, agreements, deletedAgreements };
   });
 }
 
@@ -741,12 +685,6 @@ export function updateDevAsset(
       asset.ksrbId !== input.ksrbId;
     if (changed) {
       syncDevAgreementAmountsFromAssets(store, new Set([assetId]));
-      markDevAgreementsForReview(store, (agreement) =>
-        agreement.assetId === assetId ||
-        store.agreements.some(
-          (member) => member.mergedIntoAgreementId === agreement.id && member.assetId === assetId,
-        ),
-      );
     }
     Object.assign(asset, input, { updatedAt: new Date().toISOString() });
     await writeStore(store);
@@ -768,20 +706,6 @@ export function updateDevPortfolioItem(
     if (kind === "company") {
       const company = store.companies.find((entry) => entry.id === id && entry.ownerId === owner.id);
       if (!company) throw new Error("Company not found in your account.");
-      if (company.name !== input.name) {
-        const buildingIds = new Set(
-          store.buildings.filter((building) => building.companyId === company.id).map((building) => building.id),
-        );
-        const assetIds = new Set(
-          store.assets.filter((asset) => buildingIds.has(asset.buildingId)).map((asset) => asset.id),
-        );
-        markDevAgreementsForReview(store, (agreement) =>
-          assetIds.has(agreement.assetId) ||
-          store.agreements.some(
-            (member) => member.mergedIntoAgreementId === agreement.id && assetIds.has(member.assetId),
-          ),
-        );
-      }
       company.name = input.name ?? company.name;
       company.updatedAt = now;
       await writeStore(store);
@@ -794,25 +718,6 @@ export function updateDevPortfolioItem(
         (entry) => entry.id === input.companyId && entry.ownerId === owner.id,
       );
       if (!company) throw new Error("Company not found in your account.");
-      const changed =
-        building.name !== input.name ||
-        building.address !== input.address ||
-        building.city !== input.city ||
-        building.state !== input.state ||
-        building.postalCode !== input.postalCode ||
-        building.panchayat !== input.panchayat ||
-        building.companyId !== company.id;
-      if (changed) {
-        const buildingAssetIds = new Set(
-          store.assets.filter((asset) => asset.buildingId === building.id).map((asset) => asset.id),
-        );
-        markDevAgreementsForReview(store, (agreement) =>
-          buildingAssetIds.has(agreement.assetId) ||
-          store.agreements.some(
-            (member) => member.mergedIntoAgreementId === agreement.id && buildingAssetIds.has(member.assetId),
-          ),
-        );
-      }
       Object.assign(building, {
         companyId: company.id,
         name: input.name ?? building.name,
@@ -835,25 +740,6 @@ export function updateDevPortfolioItem(
       store.tenants.some((entry) => entry.id !== id && entry.mobileNumber === mobileNumber)
     ) {
       throw new Error("This mobile number is already registered.");
-    }
-    const changed =
-      tenant.fullName !== input.fullName ||
-      tenant.mobileNumber !== mobileNumber ||
-      tenant.businessName !== input.businessName ||
-      tenant.businessNature !== input.businessNature ||
-      tenant.fullAddress !== input.fullAddress ||
-      tenant.addressLine1 !== input.addressLine1 ||
-      tenant.addressLine2 !== input.addressLine2 ||
-      tenant.district !== input.district ||
-      tenant.state !== input.state ||
-      tenant.city !== input.city ||
-      tenant.postalCode !== input.postalCode ||
-      tenant.aadhaarNumber !== input.aadhaarNumber ||
-      tenant.fatherName !== input.fatherName ||
-      tenant.email !== input.email ||
-      tenant.photoDataUrl !== input.photoDataUrl;
-    if (changed) {
-      markDevAgreementsForReview(store, (agreement) => agreement.tenantId === tenant.id);
     }
     tenant.fullName = input.fullName ?? tenant.fullName;
     tenant.mobileNumber = mobileNumber;
@@ -900,7 +786,6 @@ export function resetDevTenantDetails(ownerMobile: string, id: string) {
       photoDataUrl: null,
       updatedAt: new Date().toISOString(),
     });
-    markDevAgreementsForReview(store, (agreement) => agreement.tenantId === tenant.id);
     await writeStore(store);
     return true;
   });
@@ -1110,7 +995,7 @@ export function deleteDevPortfolioItems(
 
 export class DevPortfolioConflictError extends Error {}
 
-export function updateDevDraftAgreement(
+export function updateDevAgreement(
   ownerMobile: string,
   agreementId: string,
   input: {
@@ -1131,7 +1016,7 @@ export function updateDevDraftAgreement(
       throw new Error("Agreement not found in your account.");
     }
     if (agreement.status !== "DRAFT" && agreement.status !== "ACTIVE") {
-      throw new Error("Only draft or active agreements can be edited and re-approved.");
+      throw new Error("Only active agreements can be edited.");
     }
     if (
       !hasValidAgreementDurationTerm(
@@ -1159,10 +1044,7 @@ export function updateDevDraftAgreement(
     }
     Object.assign(agreement, input, {
       agreementYear,
-      status: "DRAFT",
-      ownerApprovedAt: null,
-      tenantApprovedAt: null,
-      mandatoryDetailsApprovedAt: null,
+      status: "ACTIVE",
     });
     await writeStore(store);
     return agreement;
@@ -1238,6 +1120,9 @@ export function createDevTenant(
       Object.assign(tenant, kyc);
       tenant.updatedAt = now;
     }
+    if (assetId && asset && !tenant.assetIds.includes(asset.id)) {
+      tenant.assetIds.push(asset.id);
+    }
     if (!asset || !assetId || !startDate || !endDate) {
       await writeStore(store);
       return tenant;
@@ -1276,7 +1161,7 @@ export function createDevTenant(
       securityDeposit: asset.securityDeposit,
       terms: "",
       importantTerms: "",
-      status: "DRAFT",
+      status: "ACTIVE",
       agreementYear,
       createdAt: now,
     };
@@ -1310,13 +1195,116 @@ export function createDevTenant(
         securityDeposit: asset.securityDeposit,
         terms: "",
         importantTerms: "",
-        status: "DRAFT",
+        status: "ACTIVE",
         agreementYear: renewalTerm.year,
         createdAt: now,
       });
     }
     await writeStore(store);
     return tenant;
+  });
+}
+
+export function assignDevTenantAsset(
+  ownerMobile: string,
+  tenantId: string,
+  assetId: string,
+  startDate: string,
+) {
+  return withStore(async (store) => {
+    const owner = store.owners.find((entry) => entry.mobileNumber === ownerMobile);
+    const tenant = store.tenants.find((entry) => entry.id === tenantId && entry.ownerId === owner?.id);
+    const asset = store.assets.find((entry) => entry.id === assetId);
+    const building = store.buildings.find((entry) => entry.id === asset?.buildingId);
+    if (!owner || !tenant || !asset || building?.ownerId !== owner.id) {
+      throw new Error("Tenant or asset not found in your account.");
+    }
+    if (store.tenants.some((entry) => entry.assetIds.includes(assetId))) {
+      throw new DevAgreementConflictError("This unit is already assigned to a tenant.");
+    }
+    const endDate = addAgreementDuration(
+      startDate,
+      asset.agreementDurationUnit,
+      asset.agreementDurationValue,
+    );
+    if (!endDate) throw new Error("Choose a valid agreement start date.");
+
+    const agreementYear = Number(startDate.slice(0, 4));
+    if (
+      store.agreements.some(
+        (agreement) =>
+          agreement.assetId === asset.id &&
+          agreement.tenantId === tenant.id &&
+          agreement.agreementYear === agreementYear &&
+          agreement.status !== "CANCELLED" &&
+          !agreement.mergedIntoAgreementId,
+      )
+    ) {
+      throw new DevAgreementConflictError(
+        "An agreement already exists for this tenant, asset, and year.",
+      );
+    }
+    if (store.agreements.some((agreement) => agreementOverlaps(agreement, asset.id, startDate, endDate))) {
+      throw new DevAgreementConflictError("This asset already has an agreement for those dates.");
+    }
+
+    const now = new Date().toISOString();
+    tenant.assetIds.push(asset.id);
+    const agreement: DevAgreement = {
+      id: randomUUID(),
+      agreementNumber: `RS-${agreementYear}-${randomUUID().slice(0, 8).toUpperCase()}`,
+      assetId: asset.id,
+      tenantId: tenant.id,
+      startDate,
+      endDate,
+      monthlyRent: asset.monthlyRent,
+      securityDeposit: asset.securityDeposit,
+      terms: "",
+      importantTerms: "",
+      status: "ACTIVE",
+      agreementYear,
+      createdAt: now,
+    };
+    store.agreements.unshift(agreement);
+
+    const renewalTerm = getRenewalAgreementTerm(
+      startDate,
+      endDate,
+      new Date(),
+      asset.agreementDurationUnit,
+      asset.agreementDurationValue,
+    );
+    let renewalAgreement: DevAgreement | null = null;
+    if (
+      renewalTerm &&
+      !store.agreements.some(
+        (entry) =>
+          entry.assetId === asset.id &&
+          entry.tenantId === tenant.id &&
+          entry.agreementYear === renewalTerm.year &&
+          entry.status !== "CANCELLED" &&
+          !entry.mergedIntoAgreementId,
+      )
+    ) {
+      renewalAgreement = {
+        id: randomUUID(),
+        agreementNumber: `RS-${renewalTerm.year}-${randomUUID().slice(0, 8).toUpperCase()}`,
+        assetId: asset.id,
+        tenantId: tenant.id,
+        startDate: renewalTerm.startDate,
+        endDate: renewalTerm.endDate,
+        monthlyRent: asset.monthlyRent,
+        securityDeposit: asset.securityDeposit,
+        terms: "",
+        importantTerms: "",
+        status: "ACTIVE",
+        agreementYear: renewalTerm.year,
+        createdAt: now,
+      };
+      store.agreements.unshift(renewalAgreement);
+    }
+    await writeStore(store);
+    return { tenant, agreement, renewalAgreement };
   });
 }
 
@@ -1397,7 +1385,7 @@ export function createDevAgreement(input: {
       securityDeposit: asset.securityDeposit,
       terms: input.terms.trim(),
       importantTerms: "",
-      status: "DRAFT",
+      status: "ACTIVE",
       agreementYear,
       createdAt: now.toISOString(),
     };
@@ -1407,7 +1395,7 @@ export function createDevAgreement(input: {
   });
 }
 
-export type AgreementReviewInput = {
+export type AgreementDetailsInput = {
   startDate: string;
   endDate: string;
   monthlyRent: number;
@@ -1443,15 +1431,15 @@ export type AgreementReviewInput = {
   assetRoomNumber: string;
 };
 
-export async function reviewDevAgreement(
+export async function updateDevAgreementDetails(
   ownerMobile: string,
   agreementId: string,
-  input: AgreementReviewInput,
+  input: AgreementDetailsInput,
 ) {
   return withStore(async (store) => {
     const owner = store.owners.find((entry) => entry.mobileNumber === ownerMobile);
     const agreement = store.agreements.find((entry) => entry.id === agreementId);
-    if (!agreement || (agreement.status !== "DRAFT" && agreement.status !== "ACTIVE")) return null;
+    if (!agreement || (agreement.status !== "ACTIVE" && agreement.status !== "DRAFT")) return null;
     const asset = store.assets.find((entry) => entry.id === agreement.assetId);
     const building = store.buildings.find((entry) => entry.id === asset?.buildingId);
     const company = store.companies.find((entry) => entry.id === building?.companyId);
@@ -1532,9 +1520,6 @@ export async function reviewDevAgreement(
       terms: agreement.terms,
       importantTerms: agreement.importantTerms ?? "",
       status: "ACTIVE",
-      ownerApprovedAt: new Date().toISOString(),
-      tenantApprovedAt: null,
-      mandatoryDetailsApprovedAt: new Date().toISOString(),
     };
     Object.assign(owner, {
       fullName: input.ownerFullName,
@@ -1579,30 +1564,26 @@ export async function reviewDevAgreement(
       updatedAt: new Date().toISOString(),
     });
     Object.assign(agreement, updatedAgreement);
-    const latestApprovedAgreement = store.agreements
+    const latestAgreement = store.agreements
       .filter((entry) =>
         entry.assetId === asset.id &&
         entry.status === "ACTIVE" &&
-        !entry.mergedIntoAgreementId &&
-        entry.ownerApprovedAt !== null &&
-        entry.ownerApprovedAt !== undefined,
+        !entry.mergedIntoAgreementId,
       )
       .sort((left, right) => {
         const yearDifference = right.agreementYear - left.agreementYear;
         if (yearDifference !== 0) return yearDifference;
-        const leftApproved = left.ownerApprovedAt ? new Date(left.ownerApprovedAt).getTime() : 0;
-        const rightApproved = right.ownerApprovedAt ? new Date(right.ownerApprovedAt).getTime() : 0;
-        return rightApproved - leftApproved;
+        return new Date(right.startDate).getTime() - new Date(left.startDate).getTime();
       })[0];
     if (mergedMembers.length === 0) {
-      asset.securityDeposit = latestApprovedAgreement?.securityDeposit ?? input.securityDeposit;
+      asset.securityDeposit = latestAgreement?.securityDeposit ?? input.securityDeposit;
     }
     await writeStore(store);
     return agreement;
   });
 }
 
-export function generateDevAnnualAgreementDrafts(mobileNumber: string, now = new Date()) {
+export function generateDevAnnualAgreements(mobileNumber: string, now = new Date()) {
   return withStore(async (store) => {
     const owner = store.owners.find((entry) => entry.mobileNumber === mobileNumber);
     if (!owner) return 0;
@@ -1669,7 +1650,7 @@ export function generateDevAnnualAgreementDrafts(mobileNumber: string, now = new
           securityDeposit: asset.securityDeposit,
           terms: "",
           importantTerms: "",
-          status: "DRAFT",
+          status: "ACTIVE",
           agreementYear: term.year,
           createdAt: now.toISOString(),
         });
@@ -1791,7 +1772,7 @@ export function mergeDevAgreements(ownerMobile: string, agreementIds: string[]) 
       securityDeposit,
       terms: uniqueText(records.map((entry) => entry.terms)),
       importantTerms: uniqueText(records.map((entry) => entry.importantTerms)),
-      status: "DRAFT",
+      status: "ACTIVE",
       createdAt: new Date().toISOString(),
     };
     for (const member of records) {
@@ -1832,9 +1813,6 @@ export function splitDevAgreement(ownerMobile: string, agreementId: string) {
     if (!members.length) {
       throw new DevAgreementMergeError("This agreement is not a merged agreement.");
     }
-    const approvedAfterMerge =
-      agreement.status === "ACTIVE" && Boolean(agreement.mandatoryDetailsApprovedAt);
-
     const freshCombinedAgreement = members.every(
       (member) =>
         member.mergedOriginalStatus &&
@@ -1851,12 +1829,7 @@ export function splitDevAgreement(ownerMobile: string, agreementId: string) {
         member.agreementYear = member.mergedOriginalAgreementYear ?? member.agreementYear;
         member.monthlyRent = member.mergedOriginalMonthlyRent ?? member.monthlyRent;
         member.securityDeposit = member.mergedOriginalSecurityDeposit ?? member.securityDeposit;
-        member.status = approvedAfterMerge ? "DRAFT" : member.mergedOriginalStatus ?? "DRAFT";
-        member.ownerApprovedAt = approvedAfterMerge ? null : member.mergedOriginalOwnerApprovedAt ?? null;
-        member.tenantApprovedAt = approvedAfterMerge ? null : member.mergedOriginalTenantApprovedAt ?? null;
-        member.mandatoryDetailsApprovedAt = approvedAfterMerge
-          ? null
-          : member.mergedOriginalMandatoryDetailsApprovedAt ?? null;
+        member.status = "ACTIVE";
         member.mergedIntoAgreementId = null;
         member.mergedOriginalStatus = null;
         member.mergedOriginalStartDate = null;
@@ -1880,12 +1853,7 @@ export function splitDevAgreement(ownerMobile: string, agreementId: string) {
     agreement.startDate = agreement.mergedOriginalStartDate ?? agreement.startDate;
     agreement.endDate = agreement.mergedOriginalEndDate ?? agreement.endDate;
     agreement.agreementYear = agreement.mergedOriginalAgreementYear ?? agreement.agreementYear;
-    agreement.status = approvedAfterMerge ? "DRAFT"     : agreement.mergedOriginalStatus === "ACTIVE" ? "ACTIVE" : "DRAFT";
-    agreement.ownerApprovedAt = approvedAfterMerge ? null : agreement.mergedOriginalOwnerApprovedAt ?? null;
-    agreement.tenantApprovedAt = approvedAfterMerge ? null : agreement.mergedOriginalTenantApprovedAt ?? null;
-    agreement.mandatoryDetailsApprovedAt = approvedAfterMerge
-      ? null
-      : agreement.mergedOriginalMandatoryDetailsApprovedAt ?? null;
+    agreement.status = "ACTIVE";
     agreement.mergedOriginalStatus = null;
     agreement.mergedOriginalStartDate = null;
     agreement.mergedOriginalEndDate = null;
@@ -1896,14 +1864,7 @@ export function splitDevAgreement(ownerMobile: string, agreementId: string) {
     agreement.mergedOriginalTenantApprovedAt = null;
     agreement.mergedOriginalMandatoryDetailsApprovedAt = null;
     for (const member of members) {
-      member.status = approvedAfterMerge
-        ? "DRAFT"
-        : member.mergedOriginalStatus ?? "DRAFT";
-      member.ownerApprovedAt = approvedAfterMerge ? null : member.ownerApprovedAt ?? null;
-      member.tenantApprovedAt = approvedAfterMerge ? null : member.tenantApprovedAt ?? null;
-      member.mandatoryDetailsApprovedAt = approvedAfterMerge
-        ? null
-        : member.mandatoryDetailsApprovedAt ?? null;
+      member.status = "ACTIVE";
       member.mergedIntoAgreementId = null;
       member.mergedOriginalStatus = null;
     }

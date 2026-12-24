@@ -31,9 +31,6 @@ export type AgreementStatus =
   | "Expiring soon"
   | "Expired"
   | "Draft"
-  | "Awaiting owner approval"
-  | "Owner approved"
-  | "Approved"
   | "Cancelled";
 
 export function getAgreementStatus(endDate: string, today = new Date()): AgreementStatus | null {

@@ -42,7 +42,9 @@ export async function GET() {
       });
     }
     const tenant = await prisma.tenant.findUnique({
-      where: { mobileNumber: session.mobileNumber },
+      where: session.tenantId
+        ? { id: session.tenantId }
+        : { mobileNumber: session.mobileNumber },
       include: {
         agreements: {
           where: { mergedIntoAgreementId: null },

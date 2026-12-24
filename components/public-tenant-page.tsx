@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   BadgeCheck,
@@ -8,11 +9,12 @@ import {
   Check,
   CircleAlert,
   FileDown,
+  LogOut,
   ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
-import { type ReviewableAgreement } from "@/components/agreement-approval-wizard";
+import { type ReviewableAgreement } from "@/components/agreement-details-editor";
 import {
   publicTenantProfileFields,
   publicTenantProfileFieldNames,
@@ -62,6 +64,22 @@ type PublicTenantData = {
   }[];
   agreements: PublicAgreement[];
 };
+
+const tenantProfileDisplayOrder: PublicTenantProfileField[] = [
+  "fatherName",
+  "fullName",
+  "mobileNumber",
+  "addressLine1",
+  "addressLine2",
+  "district",
+  "state",
+  "city",
+  "postalCode",
+  "aadhaarNumber",
+  "businessName",
+  "businessNature",
+];
+
 function formatDate(value: string) {
   return new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString("en-IN", {
     day: "numeric",
@@ -76,7 +94,7 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
   const [selectedAgreementYear, setSelectedAgreementYear] = useState<string | null>(null);
   const activeAgreementYear = selectedAgreementYear ?? agreementYears[0] ?? null;
   const currentAgreements = data.agreements.filter((agreement) => {
-    if (agreement.status === "CANCELLED" || agreement.status === "DRAFT") return false;
+    if (agreement.status === "CANCELLED") return false;
     return agreement.endDate >= today;
   });
 
@@ -120,9 +138,12 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
               </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#eaf9ee] px-2.5 py-1.5 text-[9px] font-black text-[#245f46] shadow-inner shadow-white/70">
-            <ShieldCheck size={12} /> Shared
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#eaf9ee] px-2.5 py-1.5 text-[9px] font-black text-[#245f46] shadow-inner shadow-white/70">
+              <ShieldCheck size={12} /> Shared
+            </span>
+            <TenantLogoutButton />
+          </div>
         </header>
 
         <section className="mt-5 overflow-hidden rounded-[30px] bg-gradient-to-br from-[#0e4d3c] via-[#155c45] to-[#0b3127] p-4 text-white shadow-[0_30px_65px_-30px_rgba(11,49,39,0.85)]">
@@ -374,6 +395,7 @@ function PublicTenantProfileCompletion({  token,
             <span className="hidden items-center gap-1.5 rounded-full border border-[#f1dfb8] bg-[#fffaf0] px-3 py-2 text-[11px] font-semibold text-[#895f1d] min-[380px]:inline-flex">
               <CircleAlert size={14} /> Profile incomplete
             </span>
+            <TenantLogoutButton />
           </div>
         </div>
       </header>
@@ -452,25 +474,33 @@ function PublicTenantProfileCompletion({  token,
             </div>
             <form onSubmit={(event) => void submit(event)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 min-[380px]:px-5 sm:px-7 sm:py-6">
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-[#f6faf6] px-3 py-2.5 sm:mb-5 sm:gap-3 sm:px-4 sm:py-3">
-                <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">All profile details are shown. You can edit completed fields too.</p>
+                <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">All profile details are shown. You can edit completed fields too. Enter your residential address as shown on your Aadhaar card, not your business address.</p>
               </div>
               <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
-                {publicTenantProfileFieldNames.map((field) => (
-                  <label key={field} className="text-[11px] font-semibold text-[#3d5144]">
-                    {publicTenantProfileFields[field].label}
-                    {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
-                    <input
-                      required={field !== "addressLine2"}
-                      type={field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
-                      inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
-                      maxLength={publicTenantProfileFields[field].maxLength}
-                      autoComplete={field === "fullName" ? "name" : undefined}
-                      placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
-                      value={values[field] ?? ""}
-                      onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
-                      className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
-                    />
-                  </label>
+                {tenantProfileDisplayOrder.map((field) => (
+                  <Fragment key={field}>
+                    {field === "addressLine1" ? (
+                      <div className="col-span-full border-t border-[#edf1ed] pt-3">
+                        <p className="text-[11px] font-bold text-[#3d5144]">Address as per Aadhaar card</p>
+                        <p className="mt-1 text-[10px] leading-4 text-[#78857d]">Enter your residential address, not your business address.</p>
+                      </div>
+                    ) : null}
+                    <label className="text-[11px] font-semibold text-[#3d5144]">
+                      {publicTenantProfileFields[field].label}
+                      {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+                      <input
+                        required={field !== "addressLine2"}
+                        type={field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
+                        inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
+                        maxLength={publicTenantProfileFields[field].maxLength}
+                        autoComplete={field === "fullName" ? "name" : undefined}
+                        placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
+                        value={values[field] ?? ""}
+                        onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
+                        className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
+                      />
+                    </label>
+                  </Fragment>
                 ))}
               </div>
               {error ? <p role="alert" className="mt-4 rounded-xl border border-[#f0d7ca] bg-[#fff7f2] px-4 py-3 text-[12px] leading-5 text-[#995634]">{error}</p> : null}
@@ -492,6 +522,41 @@ function PublicTenantProfileCompletion({  token,
         </div>
       ) : null}
     </main>
+  );
+}
+
+function TenantLogoutButton() {
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
+  const [error, setError] = useState("");
+
+  async function logout() {
+    setSigningOut(true);
+    setError("");
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Unable to log out. Please try again.");
+      router.replace("/tenant/login");
+      router.refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to log out. Please try again.");
+      setSigningOut(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-end">
+      <button
+        type="button"
+        disabled={signingOut}
+        onClick={() => void logout()}
+        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-[#dfe8e1] bg-white px-3 text-[10px] font-semibold text-[#315b41] transition hover:bg-[#f1f6f2] disabled:cursor-wait disabled:opacity-60 sm:min-h-10 sm:px-3.5 sm:text-[11px]"
+      >
+        <LogOut size={14} />
+        {signingOut ? "Signing out..." : "Log out"}
+      </button>
+      {error ? <span role="alert" className="mt-1 max-w-40 text-right text-[10px] text-red-700">{error}</span> : null}
+    </div>
   );
 }
 

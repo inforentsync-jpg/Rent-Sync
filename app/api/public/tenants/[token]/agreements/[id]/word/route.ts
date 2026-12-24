@@ -41,13 +41,6 @@ export async function GET(
         { status: 404, headers: { "Cache-Control": "no-store" } },
       );
     }
-    if (result.agreement.status === "ACTIVE" && !result.agreement.mandatoryDetailsApprovedAt) {
-      return NextResponse.json(
-        { error: "This agreement is being updated and will be available after re-approval." },
-        { status: 409, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
     const bytes = await generateAgreementWord(result.data);
     return new Response(new Uint8Array(bytes), {
       headers: {

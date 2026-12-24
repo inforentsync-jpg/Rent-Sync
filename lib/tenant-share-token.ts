@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { prisma } from "@/lib/database";
 
 function getEncryptionKey() {
   const secret = process.env.AUTH_SECRET;
@@ -30,4 +31,43 @@ export function decryptTenantShareToken(encrypted: string) {
     decipher.update(Buffer.from(ciphertextValue, "base64url")),
     decipher.final(),
   ]).toString("utf8");
+}
+
+export function createTenantShareToken() {
+  const token = randomBytes(32).toString("base64url");
+  return {
+    token,
+    tokenHash: createHash("sha256").update(token).digest("hex"),
+    tokenEncrypted: encryptTenantShareToken(token),
+  };
+}
+
+export async function getOrCreateTenantShareToken(tenantId: string) {
+  const tenant = await prisma.tenant.findUnique({
+    where: { id: tenantId },
+    select: { publicShareTokenEncrypted: true },
+  });
+  if (!tenant) throw new Error("Tenant account was not found.");
+  if (tenant.publicShareTokenEncrypted) {
+    return decryptTenantShareToken(tenant.publicShareTokenEncrypted);
+  }
+
+  const share = createTenantShareToken();
+  const updated = await prisma.tenant.updateMany({
+    where: { id: tenantId, publicShareTokenEncrypted: null },
+    data: {
+      publicShareTokenHash: share.tokenHash,
+      publicShareTokenEncrypted: share.tokenEncrypted,
+    },
+  });
+  if (updated.count === 1) return share.token;
+
+  const latest = await prisma.tenant.findUnique({
+    where: { id: tenantId },
+    select: { publicShareTokenEncrypted: true },
+  });
+  if (!latest?.publicShareTokenEncrypted) {
+    throw new Error("Unable to create a tenant share link.");
+  }
+  return decryptTenantShareToken(latest.publicShareTokenEncrypted);
 }

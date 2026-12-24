@@ -142,15 +142,12 @@ export async function POST(request: Request) {
         await transaction.rentalAgreement.update({
           where: { id: member.id },
           data: {
-            mergedOriginalStatus: member.status,
+            mergedOriginalStatus: "ACTIVE",
             mergedOriginalStartDate: member.startDate,
             mergedOriginalEndDate: member.endDate,
             mergedOriginalAgreementYear: member.agreementYear,
             mergedOriginalMonthlyRent: member.monthlyRent,
             mergedOriginalSecurityDeposit: member.securityDeposit,
-            mergedOriginalOwnerApprovedAt: member.ownerApprovedAt,
-            mergedOriginalTenantApprovedAt: member.tenantApprovedAt,
-            mergedOriginalMandatoryDetailsApprovedAt: member.mandatoryDetailsApprovedAt,
             status: "CANCELLED",
           },
         });
@@ -167,7 +164,7 @@ export async function POST(request: Request) {
           securityDeposit,
           terms: uniqueText(agreements.map((entry) => entry.terms)),
           importantTerms: uniqueText(agreements.map((entry) => entry.importantTerms)),
-          status: "DRAFT",
+          status: "ACTIVE",
         },
       });
       await transaction.rentalAgreement.updateMany({

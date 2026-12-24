@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/database";
-import { requireAgreementReapprovalForTenant } from "@/lib/agreement-approval-invalidation";
 import { resetDevTenantDetails } from "@/lib/dev-store";
 import { getOwnerSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
@@ -40,32 +39,26 @@ export async function POST(_request: Request, { params }: RouteContext) {
       return NextResponse.json({ error: "Owner account was not found." }, { status: 404 });
     }
 
-    const reset = await prisma.$transaction(async (transaction) => {
-      const result = await transaction.tenant.updateMany({
-        where: { id, ownerId: owner.id },
-        data: {
-          mobileNumber: null,
-          businessName: null,
-          businessNature: null,
-          fullAddress: null,
-          addressLine1: null,
-          addressLine2: null,
-          district: null,
-          state: null,
-          city: null,
-          postalCode: null,
-          aadhaarNumber: null,
-          fatherName: null,
-          email: null,
-          photoDataUrl: null,
-        },
-      });
-      if (result.count) {
-        await requireAgreementReapprovalForTenant(transaction, id);
-      }
-      return result.count > 0;
+    const reset = await prisma.tenant.updateMany({
+      where: { id, ownerId: owner.id },
+      data: {
+        mobileNumber: null,
+        businessName: null,
+        businessNature: null,
+        fullAddress: null,
+        addressLine1: null,
+        addressLine2: null,
+        district: null,
+        state: null,
+        city: null,
+        postalCode: null,
+        aadhaarNumber: null,
+        fatherName: null,
+        email: null,
+        photoDataUrl: null,
+      },
     });
-    if (!reset) {
+    if (!reset.count) {
       return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
     }
 

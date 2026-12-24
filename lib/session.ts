@@ -6,6 +6,7 @@ const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 7;
 
 type SessionPayload = {
   mobileNumber: string;
+  tenantId?: string;
   role: "SUPER_ADMIN" | "OWNER" | "TENANT";
   expiresAt: number;
 };
@@ -25,9 +26,11 @@ function sign(value: string) {
 export function createSessionToken(
   mobileNumber: string,
   role: SessionPayload["role"] = "SUPER_ADMIN",
+  tenantId?: string,
 ) {
   const payload: SessionPayload = {
     mobileNumber,
+    ...(tenantId ? { tenantId } : {}),
     role,
     expiresAt: Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS,
   };
@@ -55,6 +58,8 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
         payload.role !== "OWNER" &&
         payload.role !== "TENANT") ||
       typeof payload.mobileNumber !== "string" ||
+      (payload.tenantId !== undefined && typeof payload.tenantId !== "string") ||
+      (payload.role === "TENANT" && !payload.mobileNumber && !payload.tenantId) ||
       typeof payload.expiresAt !== "number" ||
       payload.expiresAt <= Math.floor(Date.now() / 1000)
     ) {

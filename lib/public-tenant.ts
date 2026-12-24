@@ -50,8 +50,6 @@ export async function getPublicTenantData(token: string) {
         where: {
           mergedIntoAgreementId: null,
           status: "ACTIVE",
-          ownerApprovedAt: { not: null },
-          mandatoryDetailsApprovedAt: { not: null },
           endDate: { gte: today },
         },
         orderBy: { startDate: "desc" },
@@ -65,9 +63,6 @@ export async function getPublicTenantData(token: string) {
           terms: true,
           importantTerms: true,
           status: true,
-          ownerApprovedAt: true,
-          tenantApprovedAt: true,
-          mandatoryDetailsApprovedAt: true,
           mergedMembers: {
             select: {
               asset: {
@@ -147,9 +142,6 @@ export async function getPublicTenantData(token: string) {
       mergedAssetIds: [...new Set(mergedMembers.map(({ asset: mergedAsset }) => mergedAsset.id))],
       startDate: agreement.startDate.toISOString().slice(0, 10),
       endDate: agreement.endDate.toISOString().slice(0, 10),
-      ownerApprovedAt: agreement.ownerApprovedAt?.toISOString() ?? null,
-      tenantApprovedAt: agreement.tenantApprovedAt?.toISOString() ?? null,
-      mandatoryDetailsApprovedAt: agreement.mandatoryDetailsApprovedAt?.toISOString() ?? null,
       propertyName: [...new Map([asset, ...mergedMembers.map(({ asset: mergedAsset }) => mergedAsset)]
         .map((entry) => [entry.id, entry])).values()]
         .map((entry) => `${entry.name} · Unit ${entry.roomNumber ?? entry.unitNumber}`)

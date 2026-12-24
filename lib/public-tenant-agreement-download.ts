@@ -19,8 +19,6 @@ export async function getPublicTenantAgreementDownloadData(token: string, id: st
       tenantId: tenant.id,
       mergedIntoAgreementId: null,
       status: "ACTIVE",
-      ownerApprovedAt: { not: null },
-      mandatoryDetailsApprovedAt: { not: null },
       endDate: { gte: today },
     },
     include: {
@@ -108,7 +106,7 @@ export async function getPublicTenantAgreementDownloadData(token: string, id: st
     endDate: agreement.endDate.toISOString().slice(0, 10),
     monthlyRent: agreement.monthlyRent,
     securityDeposit: agreement.securityDeposit,
-    isDraft: agreement.status === "DRAFT",
+    isDraft: false,
     ownerName: building.owner?.fullName || building.ownerName,
     ownerMobile: building.owner?.mobileNumber || building.ownerMobile,
     ownerAadhaar: building.owner?.aadhaarNumber ?? null,

@@ -59,8 +59,6 @@ export async function POST(
       if (!agreement.mergedMembers.length) {
         throw new AgreementSplitError("This agreement is not a merged agreement.", 409);
       }
-      const approvedAfterMerge =
-        agreement.status === "ACTIVE" && Boolean(agreement.mandatoryDetailsApprovedAt);
       const freshCombinedAgreement = agreement.mergedMembers.every(
         (member) => member.mergedOriginalMonthlyRent !== null &&
           member.mergedOriginalSecurityDeposit !== null &&
@@ -81,12 +79,7 @@ export async function POST(
               agreementYear: member.mergedOriginalAgreementYear ?? member.agreementYear,
               monthlyRent: member.mergedOriginalMonthlyRent ?? member.monthlyRent,
               securityDeposit: member.mergedOriginalSecurityDeposit ?? member.securityDeposit,
-              status: approvedAfterMerge ? "DRAFT" : member.mergedOriginalStatus ?? "DRAFT",
-              ownerApprovedAt: approvedAfterMerge ? null : member.mergedOriginalOwnerApprovedAt,
-              tenantApprovedAt: approvedAfterMerge ? null : member.mergedOriginalTenantApprovedAt,
-              mandatoryDetailsApprovedAt: approvedAfterMerge
-                ? null
-                : member.mergedOriginalMandatoryDetailsApprovedAt,
+              status: "ACTIVE",
               mergedOriginalStatus: null,
               mergedOriginalStartDate: null,
               mergedOriginalEndDate: null,
@@ -117,12 +110,7 @@ export async function POST(
           startDate: agreement.mergedOriginalStartDate ?? agreement.startDate,
           endDate: agreement.mergedOriginalEndDate ?? agreement.endDate,
           agreementYear: agreement.mergedOriginalAgreementYear ?? agreement.agreementYear,
-          status: approvedAfterMerge ? "DRAFT" : agreement.mergedOriginalStatus,
-          ownerApprovedAt: approvedAfterMerge ? null : agreement.mergedOriginalOwnerApprovedAt,
-          tenantApprovedAt: approvedAfterMerge ? null : agreement.mergedOriginalTenantApprovedAt,
-          mandatoryDetailsApprovedAt: approvedAfterMerge
-            ? null
-            : agreement.mergedOriginalMandatoryDetailsApprovedAt,
+          status: "ACTIVE",
           mergedOriginalStatus: null,
           mergedOriginalStartDate: null,
           mergedOriginalEndDate: null,
@@ -139,12 +127,7 @@ export async function POST(
           where: { id: member.id },
           data: {
             mergedIntoAgreementId: null,
-            status: approvedAfterMerge ? "DRAFT" : member.mergedOriginalStatus ?? "DRAFT",
-            ownerApprovedAt: approvedAfterMerge ? null : member.ownerApprovedAt,
-            tenantApprovedAt: approvedAfterMerge ? null : member.tenantApprovedAt,
-            mandatoryDetailsApprovedAt: approvedAfterMerge
-              ? null
-              : member.mandatoryDetailsApprovedAt,
+            status: "ACTIVE",
             mergedOriginalStatus: null,
           },
         });

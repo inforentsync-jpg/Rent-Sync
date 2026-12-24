@@ -27,7 +27,6 @@ import {
   Check,
   ChevronRight,
   CircleUserRound,
-  Clock3,
   DoorOpen,
   ExternalLink,
   FileCheck2,
@@ -56,7 +55,7 @@ import {
   Panel,
 } from "@/components/ui";
 import {
-  approveAgreement,
+  saveAgreementDetails,
   authenticatedRequest,
   createTenantPublicProfileLink,
   createPortfolioItem,
@@ -200,34 +199,7 @@ type Portfolio = {
   assets: Asset[];
   tenants: Tenant[];
   agreements: Agreement[];
-  deletedAgreements: ArchivedAgreement[];
   termsTemplates: TermTemplate[];
-};
-type ArchivedAgreement = {
-  id: string;
-  originalAgreementId: string;
-  agreementNumber: string;
-  agreementYear: number;
-  startDate: string;
-  endDate: string;
-  monthlyRent: number;
-  securityDeposit: number;
-  terms: string;
-  status: string;
-  ownerApprovedAt: string | null;
-  tenantApprovedAt: string | null;
-  tenantName: string;
-  tenantMobileNumber: string | null;
-  assetName: string;
-  assetType: string;
-  unitNumber: string;
-  buildingName: string;
-  buildingAddress: string;
-  city: string;
-  state: string;
-  templateTerms: AgreementTermGroup[];
-  createdAt: string;
-  archivedAt: string;
 };
 type TenantPortal = {
   tenant: Tenant;
@@ -347,7 +319,7 @@ function initialApprovalDetails(
 
 type CreateKind = "company" | "building" | "asset" | "tenant";
 type AdminType = "OWNER" | "TENANT";
-type OwnerModule = "companies" | "buildings" | "assets" | "tenants" | "agreements" | "terms" | "approvals" | "deletedAgreements";
+type OwnerModule = "companies" | "buildings" | "assets" | "tenants" | "agreements" | "terms";
 type TenantDetailTab = "kyc" | "assets" | "agreements";
 type AgreementDetailTab = "kyc" | "rent" | "expiry" | "advance" | "terms";
 type CompanyDetailTab = "details" | "buildings";
@@ -361,8 +333,6 @@ const ownerModules: { id: OwnerModule; label: string; createKind: CreateKind | n
   { id: "tenants", label: "Tenants", createKind: "tenant" },
   { id: "agreements", label: "Agreements", createKind: null },
   { id: "terms", label: "Terms", createKind: null },
-  { id: "approvals", label: "Approvals", createKind: null },
-  { id: "deletedAgreements", label: "Deleted agreements", createKind: null },
 ];
 
 function dateOnly(value?: string | null) {
@@ -385,7 +355,6 @@ function normalizeOwnerPortfolio(portfolio: Portfolio): Portfolio {
     assets: portfolio.assets ?? [],
     tenants: portfolio.tenants ?? [],
     agreements: portfolio.agreements ?? [],
-    deletedAgreements: portfolio.deletedAgreements ?? [],
     termsTemplates: (portfolio.termsTemplates ?? []).map((template) => ({
       ...template,
       items: template.items ?? [],
@@ -434,22 +403,11 @@ function titleCase(value: string) {
 function getAgreementState(agreement: Agreement) {
   if (agreement.status === "CANCELLED") return "Cancelled";
   if (agreement.status === "ACTIVE") return "Active";
-  if (agreement.ownerApprovedAt) return "Approved";
   return "Draft";
 }
 
-function isApprovedAgreement(agreement: Agreement) {
-  return agreement.status === "ACTIVE" &&
-    Boolean(agreement.ownerApprovedAt) &&
-    Boolean(agreement.mandatoryDetailsApprovedAt);
-}
-
-function pendingOwnerApprovals(portfolio: Portfolio) {
-  return portfolio.agreements.filter(
-    (agreement) =>
-      agreement.status === "DRAFT" ||
-      (agreement.status === "ACTIVE" && !agreement.mandatoryDetailsApprovedAt),
-  );
+function isActiveAgreement(agreement: Agreement) {
+  return agreement.status === "ACTIVE";
 }
 
 export default function WorkspaceScreen({
@@ -769,8 +727,6 @@ function OwnerPortfolio({
   const [recordId, setRecordId] = useState<string | null>(null);
   const [selectedAgreementYear, setSelectedAgreementYear] = useState<number | null>(null);
   const [selectedAgreementBuildingId, setSelectedAgreementBuildingId] = useState<string | null>(null);
-  const [selectedApprovalYear, setSelectedApprovalYear] = useState<number | null>(null);
-  const [selectedApprovalBuildingId, setSelectedApprovalBuildingId] = useState<string | null>(null);
   const [selectedAssetBuildingId, setSelectedAssetBuildingId] = useState<string | null>(null);
   const [selectedTenantBuildingId, setSelectedTenantBuildingId] = useState<string | null>(null);
   const [companySection, setCompanySection] = useState<"owner" | "company">("owner");
@@ -787,15 +743,12 @@ function OwnerPortfolio({
       ? recordTitle ?? "Record"
       : module === "agreements" && selectedAgreementYear !== null
         ? `Agreements · ${selectedAgreementYear}`
-        : module === "approvals" && selectedApprovalYear !== null
-        ? `Approvals · ${selectedApprovalYear}`
         : moduleConfig.label;
 
   function selectModule(next: OwnerModule) {
     setModule(next);
     setRecordId(null);
     setSelectedAgreementYear(null);
-    setSelectedApprovalYear(null);
     if (next === "companies") setCompanySection("owner");
     setProfileOpen(false);
     setDrawerOpen(false);
@@ -806,8 +759,6 @@ function OwnerPortfolio({
       setProfileOpen(false);
     } else if (selectedAgreementYear !== null) {
       setSelectedAgreementYear(null);
-    } else if (selectedApprovalYear !== null) {
-      setSelectedApprovalYear(null);
     } else {
       setRecordId(null);
     }
@@ -815,7 +766,7 @@ function OwnerPortfolio({
 
   async function resetTenantFromList(tenant: Tenant) {
     if (resettingTenantId) return;
-    const message = `Clear all details for ${tenant.fullName} except the tenant name? Assigned assets and agreement details will stay unchanged. Current agreements will return to approval after the tenant details are completed again.`;
+    const message = `Clear all details for ${tenant.fullName} except the tenant name? Assigned assets and agreement details will stay unchanged.`;
     const confirmed = Platform.OS === "web" && typeof window !== "undefined"
       ? window.confirm(message)
       : await new Promise<boolean>((resolve) => {
@@ -847,49 +798,30 @@ function OwnerPortfolio({
   }
 
   const allRows = ownerModuleRows(module, portfolio);
-  const approvedAgreements = module === "agreements"
-    ? portfolio.agreements.filter(isApprovedAgreement)
+  const activeAgreements = module === "agreements"
+    ? portfolio.agreements.filter(isActiveAgreement)
     : [];
   const agreementYears = module === "agreements"
-    ? Array.from(new Set(approvedAgreements.map(
-      (agreement) => Number(agreement.startDate.slice(0, 4)),
-    ))).sort((left, right) => right - left)
-    : [];
-  const pendingApprovals = module === "approvals" ? pendingOwnerApprovals(portfolio) : [];
-  const approvalYears = module === "approvals"
-    ? Array.from(new Set(pendingApprovals.map(
+    ? Array.from(new Set(activeAgreements.map(
       (agreement) => Number(agreement.startDate.slice(0, 4)),
     ))).sort((left, right) => right - left)
     : [];
   const rows = module === "agreements" && selectedAgreementYear !== null
     ? allRows.filter((row) => {
-      const agreement = approvedAgreements.find((item) => item.id === row.id);
+      const agreement = activeAgreements.find((item) => item.id === row.id);
       return agreement && Number(agreement.startDate.slice(0, 4)) === selectedAgreementYear;
     })
     : module === "agreements"
       ? agreementYears.map((year) => ({
         id: `year-${year}`,
         title: String(year),
-        subtitle: `${approvedAgreements.filter((agreement) =>
+        subtitle: `${activeAgreements.filter((agreement) =>
           Number(agreement.startDate.slice(0, 4)) === year,
         ).length} agreements`,
       }))
-    : module === "approvals" && selectedApprovalYear !== null
-      ? allRows.filter((row) => {
-        const agreement = pendingApprovals.find((item) => item.id === row.id);
-        return agreement && Number(agreement.startDate.slice(0, 4)) === selectedApprovalYear;
-      })
-      : module === "approvals"
-        ? approvalYears.map((year) => ({
-          id: `approval-year-${year}`,
-          title: String(year),
-          subtitle: `${pendingApprovals.filter((agreement) =>
-            Number(agreement.startDate.slice(0, 4)) === year,
-          ).length} pending approvals`,
-        }))
-        : module === "companies" && companySection === "owner"
-          ? []
-          : allRows;
+      : module === "companies" && companySection === "owner"
+        ? []
+        : allRows;
   const buildingTabs = [
     ...portfolio.buildings.map((building) => ({ id: building.id, label: building.name })),
     { id: module === "assets" ? "__vacant__" : "__unassigned__", label: module === "assets" ? "Vacant" : "Unassigned" },
@@ -913,21 +845,13 @@ function OwnerPortfolio({
       })
       : module === "agreements" && selectedAgreementYear !== null && selectedAgreementBuildingId !== null
         ? rows.filter((row) => {
-          const agreement = approvedAgreements.find((item) => item.id === row.id);
+          const agreement = activeAgreements.find((item) => item.id === row.id);
           if (!agreement) return false;
           const asset = agreement.assetId ? portfolio.assets.find((item) => item.id === agreement.assetId) : undefined;
           if (selectedAgreementBuildingId === "__unassigned__") return !asset?.buildingId;
           return asset?.buildingId === selectedAgreementBuildingId;
         })
-        : module === "approvals" && selectedApprovalYear !== null && selectedApprovalBuildingId !== null
-          ? rows.filter((row) => {
-            const agreement = pendingApprovals.find((item) => item.id === row.id);
-            if (!agreement) return false;
-            const asset = agreement.assetId ? portfolio.assets.find((item) => item.id === agreement.assetId) : undefined;
-            if (selectedApprovalBuildingId === "__unassigned__") return !asset?.buildingId;
-            return asset?.buildingId === selectedApprovalBuildingId;
-          })
-          : rows;
+        : rows;
 
   useEffect(() => {
     if (module === "assets" && selectedAssetBuildingId === null && portfolio.buildings.length) {
@@ -939,20 +863,15 @@ function OwnerPortfolio({
     if (module === "agreements" && selectedAgreementYear !== null && selectedAgreementBuildingId === null && portfolio.buildings.length) {
       setSelectedAgreementBuildingId(portfolio.buildings[0].id);
     }
-    if (module === "approvals" && selectedApprovalYear !== null && selectedApprovalBuildingId === null && pendingApprovals.length && portfolio.buildings.length) {
-      setSelectedApprovalBuildingId(portfolio.buildings[0].id);
-    }
-  }, [module, pendingApprovals, portfolio.buildings, selectedAgreementBuildingId, selectedAgreementYear, selectedApprovalBuildingId, selectedApprovalYear, selectedAssetBuildingId, selectedTenantBuildingId]);
+  }, [module, portfolio.buildings, selectedAgreementBuildingId, selectedAgreementYear, selectedAssetBuildingId, selectedTenantBuildingId]);
 
   const emptyTitle: Record<OwnerModule, string> = {
     companies: "No companies yet",
     buildings: "No buildings yet",
     assets: "No assets yet",
     tenants: "No tenants yet",
-    agreements: "No approved agreements yet",
+    agreements: "No agreements yet",
     terms: "No reusable terms headings yet",
-    approvals: "No pending approvals",
-    deletedAgreements: "No deleted agreements",
   };
 
   return (
@@ -960,11 +879,11 @@ function OwnerPortfolio({
       <View style={styles.ownerHeader}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={recordId || profileOpen || selectedAgreementYear !== null || selectedApprovalYear !== null ? "Back" : "Open navigation"}
-          onPress={() => (recordId || profileOpen || selectedAgreementYear !== null || selectedApprovalYear !== null ? goBack() : setDrawerOpen(true))}
+          accessibilityLabel={recordId || profileOpen || selectedAgreementYear !== null ? "Back" : "Open navigation"}
+          onPress={() => (recordId || profileOpen || selectedAgreementYear !== null ? goBack() : setDrawerOpen(true))}
           style={styles.ownerHeaderButton}
         >
-          {recordId || profileOpen || selectedAgreementYear !== null || selectedApprovalYear !== null
+          {recordId || profileOpen || selectedAgreementYear !== null
             ? <ArrowLeft size={20} color={colors.forest} />
             : <Menu size={21} color={colors.forest} />}
         </Pressable>
@@ -1055,12 +974,7 @@ function OwnerPortfolio({
             </Panel>
           </>
         ) : recordId ? (
-          module === "deletedAgreements" ? (
-            <ArchivedAgreementDetail
-              agreement={portfolio.deletedAgreements.find((item) => item.id === recordId) ?? null}
-              onBack={() => setRecordId(null)}
-            />
-          ) : module === "terms" ? (
+          module === "terms" ? (
             <OwnerTermsPage
               template={portfolio.termsTemplates.find((item) => item.id === recordId) ?? null}
               session={session}
@@ -1086,16 +1000,14 @@ function OwnerPortfolio({
             {module === "buildings" ? (
               <BuildingTotalsDashboard assets={portfolio.assets} />
             ) : null}
-            {((module === "assets" && selectedAssetBuildingId !== null) || (module === "tenants" && selectedTenantBuildingId !== null) || (module === "agreements" && selectedAgreementYear !== null) || (module === "approvals" && selectedApprovalYear !== null)) && buildingTabs.length ? (
+            {((module === "assets" && selectedAssetBuildingId !== null) || (module === "tenants" && selectedTenantBuildingId !== null) || (module === "agreements" && selectedAgreementYear !== null)) && buildingTabs.length ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.ownerDetailTabs}>
                 {buildingTabs.map((tab) => {
                   const selected = module === "assets"
                     ? selectedAssetBuildingId === tab.id
                     : module === "tenants"
                       ? selectedTenantBuildingId === tab.id
-                      : module === "agreements"
-                      ? selectedAgreementBuildingId === tab.id
-                      : selectedApprovalBuildingId === tab.id;
+                      : selectedAgreementBuildingId === tab.id;
                   return (
                     <Pressable
                       key={tab.id}
@@ -1105,7 +1017,6 @@ function OwnerPortfolio({
                       if (module === "assets") setSelectedAssetBuildingId(tab.id);
                       if (module === "tenants") setSelectedTenantBuildingId(tab.id);
                       if (module === "agreements") setSelectedAgreementBuildingId(tab.id);
-                      if (module === "approvals") setSelectedApprovalBuildingId(tab.id);
                       }}
                       style={[styles.ownerDetailTab, selected && styles.ownerDetailTabSelected]}
                     >
@@ -1166,51 +1077,6 @@ function OwnerPortfolio({
                   </Pressable>
                 );
               }
-              if (module === "approvals" && selectedApprovalYear === null) {
-                return (
-                  <Pressable
-                    key={row.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open approvals for ${row.title}`}
-                    onPress={() => setSelectedApprovalYear(Number(row.title))}
-                    style={({ pressed }) => [styles.ownerRow, pressed && styles.pressed]}
-                  >
-                    <View style={styles.ownerRowIcon}><Folder size={19} color={colors.forest} /></View>
-                    <View style={styles.flexOne}>
-                      <Text numberOfLines={1} style={styles.ownerRowTitle}>{row.title}</Text>
-                      <Text numberOfLines={2} style={styles.ownerRowSubtitle}>{row.subtitle}</Text>
-                    </View>
-                    <ChevronRight size={17} color={colors.muted} />
-                  </Pressable>
-                );
-              }
-              if (module === "approvals") {
-                return (
-                  <View key={row.id} style={styles.approvalQueueRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`View ${row.title}`}
-                      onPress={() => setRecordId(row.id)}
-                      style={({ pressed }) => [styles.approvalQueueRecord, pressed && styles.pressed]}
-                    >
-                      <View style={styles.ownerRowIcon}>{ownerModuleIcon(module, 18)}</View>
-                      <View style={styles.flexOne}>
-                        <Text numberOfLines={1} style={styles.ownerRowTitle}>{row.title}</Text>
-                        {row.subtitle ? <Text numberOfLines={2} style={styles.ownerRowSubtitle}>{row.subtitle}</Text> : null}
-                      </View>
-                      <ChevronRight size={17} color={colors.muted} />
-                    </Pressable>
-                    <ActionButton
-                      label="Review"
-                      compact
-                      onPress={() => {
-                        const agreement = portfolio.agreements.find((item) => item.id === row.id);
-                        if (agreement) onReview(agreement);
-                      }}
-                    />
-                  </View>
-                );
-              }
               if (module === "agreements") {
                 return (
                   <View key={row.id} style={styles.approvalQueueRow}>
@@ -1228,11 +1094,11 @@ function OwnerPortfolio({
                       <ChevronRight size={17} color={colors.muted} />
                     </Pressable>
                     <ActionButton
-                      label="Review"
+                      label="Edit"
                       compact
                       onPress={() => {
                         const agreement = portfolio.agreements.find((item) => item.id === row.id);
-                        if (agreement) onReview(agreement, true);
+                        if (agreement) onReview(agreement);
                       }}
                     />
                   </View>
@@ -1297,12 +1163,8 @@ function OwnerPortfolio({
             }) : (
               <EmptyState
                 title={emptyTitle[module]}
-                text={module === "approvals"
-                  ? "No agreements are waiting for your approval."
-                  : module === "agreements"
-                      ? "Only agreements that completed approval appear here."
-                      : module === "deletedAgreements"
-                      ? "Deleted agreements are kept here as read-only snapshots. They are not included in the active portfolio."
+                text={module === "agreements"
+                      ? "Rental agreements will appear here."
                       : `Add a ${moduleConfig.createKind} to get started.`}
               />
             )}
@@ -1722,10 +1584,6 @@ function ownerModuleIcon(module: OwnerModule, size: number) {
       return <FileCheck2 size={size} color={colors.forest} />;
     case "terms":
       return <BookOpenText size={size} color={colors.forest} />;
-    case "approvals":
-      return <Check size={size} color={colors.forest} />;
-    case "deletedAgreements":
-      return <Clock3 size={size} color={colors.forest} />;
   }
 }
 
@@ -1752,9 +1610,8 @@ function getTenantCompletionIssues(tenant: Tenant | undefined) {
 }
 
 function ownerModuleCount(module: OwnerModule, portfolio: Portfolio) {
-  if (module === "approvals") return pendingOwnerApprovals(portfolio).length;
   if (module === "terms") return portfolio.termsTemplates.length;
-  if (module === "agreements") return portfolio.agreements.filter(isApprovedAgreement).length;
+  if (module === "agreements") return portfolio.agreements.filter(isActiveAgreement).length;
   return portfolio[module].length;
 }
 
@@ -1785,7 +1642,7 @@ function ownerModuleRows(module: OwnerModule, portfolio: Portfolio) {
         subtitle: tenant.mobileNumber ? `+${tenant.mobileNumber}` : "No mobile number",
       }));
     case "agreements":
-      return portfolio.agreements.filter(isApprovedAgreement).map((agreement) => {
+      return portfolio.agreements.filter(isActiveAgreement).map((agreement) => {
         const tenant = portfolio.tenants.find((item) => item.id === agreement.tenantId);
         return {
           id: agreement.id,
@@ -1799,22 +1656,6 @@ function ownerModuleRows(module: OwnerModule, portfolio: Portfolio) {
         title: template.name,
         subtitle: `${template.items.length} terms`,
       }));
-    case "deletedAgreements":
-      return portfolio.deletedAgreements.map((agreement) => ({
-        id: agreement.id,
-        title: agreement.agreementNumber || `Agreement ${agreement.agreementYear}`,
-        subtitle: `${agreement.tenantName} · ${agreement.assetName} · Archived ${shortDate(agreement.archivedAt)}`,
-      }));
-    case "approvals":
-      return pendingOwnerApprovals(portfolio).map((agreement) => {
-        const tenant = portfolio.tenants.find((item) => item.id === agreement.tenantId);
-        const asset = portfolio.assets.find((item) => item.id === agreement.assetId);
-        return {
-          id: agreement.id,
-          title: agreement.agreementNumber || `Agreement ${agreement.agreementYear ?? ""}`.trim(),
-          subtitle: `${tenant?.fullName ?? "Tenant"} · ${asset?.name ?? "Asset"} · ${money(agreement.monthlyRent)}/month`,
-        };
-      });
   }
 }
 
@@ -1827,69 +1668,10 @@ function ownerRecordTitle(module: OwnerModule, recordId: string, portfolio: Port
   }
   if (module === "tenants") return portfolio.tenants.find((item) => item.id === recordId)?.fullName;
   if (module === "terms") return portfolio.termsTemplates.find((item) => item.id === recordId)?.name;
-  if (module === "deletedAgreements") {
-    const archived = portfolio.deletedAgreements.find((item) => item.id === recordId);
-    return archived?.agreementNumber || (archived ? `Agreement ${archived.agreementYear}` : undefined);
-  }
   const agreement = portfolio.agreements.find((item) => item.id === recordId);
   return agreement
     ? agreement.agreementNumber || `Agreement ${agreement.agreementYear ?? ""}`.trim()
     : undefined;
-}
-
-function ArchivedAgreementDetail({
-  agreement,
-  onBack,
-}: {
-  agreement: ArchivedAgreement | null;
-  onBack: () => void;
-}) {
-  if (!agreement) {
-    return <EmptyState title="Archived agreement unavailable" text="Return to the archive list and refresh the workspace." />;
-  }
-
-  const terms = dedupeAgreementTermGroups(agreement.templateTerms).flatMap((group) => group.items);
-  return (
-    <>
-      <View style={styles.agreementDetailHeading}>
-        <View style={styles.flexOne}>
-          <Text style={styles.cardTitle}>Archived agreement</Text>
-          <Text style={styles.ownerHint}>Read-only snapshot · archived {shortDate(agreement.archivedAt)}</Text>
-        </View>
-        <Pressable accessibilityRole="button" onPress={onBack} style={styles.ownerHeaderButton}>
-          <ArrowLeft size={19} color={colors.forest} />
-        </Pressable>
-      </View>
-      <Panel style={styles.ownerPanel}>
-        <Fact label="Agreement number" value={agreement.agreementNumber} />
-        <Fact label="Agreement year" value={String(agreement.agreementYear)} />
-        <Fact label="Status when archived" value={agreement.status} />
-        <Fact label="Tenant" value={agreement.tenantName} />
-        <Fact label="Tenant mobile" value={agreement.tenantMobileNumber ? `+${agreement.tenantMobileNumber}` : "—"} />
-        <Fact label="Asset" value={`${agreement.assetName} · Unit ${agreement.unitNumber}`} />
-        <Fact label="Asset type" value={agreement.assetType || "—"} />
-        <Fact label="Building" value={agreement.buildingName} />
-        <Fact label="Building address" value={[agreement.buildingAddress, agreement.city, agreement.state].filter(Boolean).join(", ") || "—"} />
-        <Fact label="Start date" value={shortDate(agreement.startDate)} />
-        <Fact label="End date" value={shortDate(agreement.endDate)} />
-        <Fact label="Monthly rent" value={money(agreement.monthlyRent)} />
-        <Fact label="Security deposit" value={money(agreement.securityDeposit)} />
-        <Fact label="Owner approved" value={agreement.ownerApprovedAt ? shortDate(agreement.ownerApprovedAt) : "Not approved"} />
-        <Fact label="Additional terms" value={agreement.terms || "—"} />
-      </Panel>
-      <Panel style={styles.ownerPanel}>
-        <Text style={styles.cardTitle}>Mapped agreement terms</Text>
-        {terms.length ? terms.map((item, index) => (
-          <View key={item.id} style={styles.ownerTermAsset}>
-            <View style={styles.ownerTermCheck}><Text style={styles.ownerTermMappedCount}>{index + 1}</Text></View>
-            <View style={styles.flexOne}>
-              <Text style={styles.ownerRowSubtitle}>{item.text}</Text>
-            </View>
-          </View>
-        )) : <Text style={styles.ownerHint}>No mapped reusable terms were saved with this snapshot.</Text>}
-      </Panel>
-    </>
-  );
 }
 
 function OwnerRecordDetail({
@@ -1924,8 +1706,6 @@ function OwnerRecordDetail({
   const [selectedMergeAssets, setSelectedMergeAssets] = useState<string[]>([]);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeError, setMergeError] = useState("");
-  const [archiveBusy, setArchiveBusy] = useState(false);
-  const [archiveError, setArchiveError] = useState("");
   const [buildingDeleteBusy, setBuildingDeleteBusy] = useState(false);
   const [buildingDeleteError, setBuildingDeleteError] = useState("");
   const record = module === "companies" ? portfolio.companies.find((item) => item.id === recordId)
@@ -1966,10 +1746,10 @@ function OwnerRecordDetail({
     return <EmptyState title="Record unavailable" text="It may have been removed. Return to the list and refresh." />;
   }
 
-  const linkedAsset = module === "agreements" || module === "approvals"
+  const linkedAsset = module === "agreements"
     ? portfolio.assets.find((asset) => asset.id === (record as Agreement).assetId)
     : undefined;
-  const linkedTenant = module === "agreements" || module === "approvals"
+  const linkedTenant = module === "agreements"
     ? portfolio.tenants.find((tenant) => tenant.id === (record as Agreement).tenantId)
     : undefined;
 
@@ -2022,8 +1802,8 @@ function OwnerRecordDetail({
     ).join("\n");
     const confirmed = await confirmAction(
       "Create one combined agreement?",
-      `The selected assets' current agreements will be cancelled and a new draft will be opened for approval.\n\n${assetDescription}\n\nYou can split the combined agreement later from an asset record.`,
-      "Create draft",
+      `The selected assets' current agreements will be cancelled and a new combined agreement will be created.\n\n${assetDescription}\n\nYou can split the combined agreement later from an asset record.`,
+      "Create agreement",
     );
     if (!confirmed) return;
 
@@ -2052,7 +1832,7 @@ function OwnerRecordDetail({
     if (mergeBusy) return;
     const confirmed = await confirmAction(
       "Split combined agreement?",
-      `Cancel ${agreement.agreementNumber} and restore the original agreements for its assets? If the combined agreement was approved, restored agreements will need approval again.`,
+      `Cancel ${agreement.agreementNumber} and restore the original agreements for its assets?`,
       "Split agreement",
     );
     if (!confirmed) return;
@@ -2067,39 +1847,6 @@ function OwnerRecordDetail({
       setMergeError(cause instanceof Error ? cause.message : "Unable to split this agreement.");
     } finally {
       setMergeBusy(false);
-    }
-  }
-
-  async function archiveAgreement() {
-    if (module !== "agreements" || archiveBusy) return;
-    const confirmed = Platform.OS === "web"
-      ? window.confirm("Archive this agreement?\n\nThe agreement will move to Deleted agreements with its approval and terms history. It will no longer appear in active agreement workflows.")
-      : await new Promise<boolean>((resolve) => {
-        Alert.alert(
-          "Archive agreement?",
-          "The agreement will move to Deleted agreements with its approval and terms history.",
-          [
-            { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-            { text: "Archive", style: "destructive", onPress: () => resolve(true) },
-          ],
-          { cancelable: true, onDismiss: () => resolve(false) },
-        );
-      });
-    if (!confirmed) return;
-
-    setArchiveBusy(true);
-    setArchiveError("");
-    try {
-      await authenticatedRequest<{ success: boolean }>(session, "/api/owner/portfolio", {
-        method: "DELETE",
-        body: { kind: "agreement", id: recordId },
-      });
-      await onChanged();
-      onNavigate("agreements", null);
-    } catch (cause) {
-      setArchiveError(cause instanceof Error ? cause.message : "Unable to archive this agreement.");
-    } finally {
-      setArchiveBusy(false);
     }
   }
 
@@ -2236,7 +1983,7 @@ function OwnerRecordDetail({
       (asset.tenantIds ?? []).includes(tenant.id) || (tenant.assetIds ?? []).includes(asset.id),
     );
     const agreements = portfolio.agreements.filter(
-      (agreement) => agreement.assetId === asset.id && isApprovedAgreement(agreement),
+      (agreement) => agreement.assetId === asset.id && isActiveAgreement(agreement),
     );
     return (
       <>
@@ -2305,7 +2052,7 @@ function OwnerRecordDetail({
             subtitle={`${getAgreementState(agreement)} · ${money(agreement.monthlyRent)}/month`}
             onPress={() => onNavigate("agreements", agreement.id)}
           />
-        )) : <EmptyState title="No approved agreements" text="Approved rental agreements for this asset will appear here." /> : null}
+        )) : <EmptyState title="No agreements" text="Rental agreements for this asset will appear here." /> : null}
       </>
     );
   }
@@ -2316,7 +2063,7 @@ function OwnerRecordDetail({
       (tenant.assetIds ?? []).includes(asset.id) || (asset.tenantIds ?? []).includes(tenant.id),
     );
     const tenantAgreements = portfolio.agreements.filter((agreement) => agreement.tenantId === tenant.id);
-    const agreements = tenantAgreements.filter(isApprovedAgreement);
+    const agreements = tenantAgreements.filter(isActiveAgreement);
     const agreementByAsset = new Map<string, Agreement>();
     for (const agreement of tenantAgreements) {
       if (
@@ -2481,7 +2228,7 @@ function OwnerRecordDetail({
             <Panel style={styles.ownerPanel}>
               <Text style={styles.cardTitle}>Create one agreement from selected assets</Text>
               <Text style={styles.ownerHint}>
-                Select 2–12 assets in this list. Their current agreements will be cancelled and a new combined draft will open for approval.
+                Select 2–12 assets in this list. Their current agreements will be cancelled and a new combined agreement will be created.
               </Text>
               {selectedAssets.length >= 2 ? (
                 <ActionButton
@@ -2495,7 +2242,7 @@ function OwnerRecordDetail({
                 <Notice message="Choose assets from the same building with matching agreement duration settings." />
               ) : null}
               {selectedAssets.length >= 2 && selectedAgreements.length !== selectedAssets.length ? (
-                <Notice message="Each selected asset must have an active or draft agreement. Assets already in a combined agreement must be split first." />
+                <Notice message="Each selected asset must have an active agreement. Assets already in a combined agreement must be split first." />
               ) : null}
               {mergeError ? <Notice message={mergeError} /> : null}
             </Panel>
@@ -2560,7 +2307,7 @@ function OwnerRecordDetail({
             subtitle={`${getAgreementState(agreement)} · ${shortDate(agreement.startDate)} – ${shortDate(agreement.endDate)}`}
             onPress={() => onNavigate("agreements", agreement.id)}
           />
-        )) : <EmptyState title="No approved agreements" text="Approved agreements for this tenant will appear here." /> : null}
+        )) : <EmptyState title="No agreements" text="Agreements for this tenant will appear here." /> : null}
       </>
     );
   }
@@ -2574,16 +2321,6 @@ function OwnerRecordDetail({
       <View style={styles.agreementDetailHeading}>
         <StatePill state={getAgreementState(agreement)} />
         <AgreementDownloadActions session={session} agreement={agreement} />
-        {module === "agreements" ? (
-          <ActionButton
-            label="Archive agreement"
-            variant="secondary"
-            compact
-            busy={archiveBusy}
-            onPress={() => void archiveAgreement()}
-          />
-        ) : null}
-        {archiveError ? <Notice message={archiveError} /> : null}
       </View>
       <OwnerDetailTabs
         value={agreementTab}
@@ -2649,9 +2386,6 @@ function OwnerRecordDetail({
           </Panel>
         </>
       ) : null}
-      <Panel style={styles.ownerPanel}>
-        <ApprovalLine role="Owner" time={agreement.ownerApprovedAt} />
-      </Panel>
     </>
   );
 }
@@ -2832,13 +2566,13 @@ function TenantWorkspace({
     () => new Map(portal.assets.map((asset) => [asset.id, asset])),
     [portal.assets],
   );
-  const approvedAgreements = portal.agreements.filter(isApprovedAgreement);
-  const agreementYears = [...new Set(approvedAgreements.map(
+  const activeAgreements = portal.agreements.filter(isActiveAgreement);
+  const agreementYears = [...new Set(activeAgreements.map(
     (agreement) => Number(agreement.startDate.slice(0, 4)),
   ))].sort((left, right) => right - left);
   const yearAgreements = selectedAgreementYear === null
     ? []
-    : approvedAgreements.filter(
+    : activeAgreements.filter(
       (agreement) => Number(agreement.startDate.slice(0, 4)) === selectedAgreementYear,
     );
 
@@ -2847,7 +2581,7 @@ function TenantWorkspace({
       <>
         <Heading
           title={selectedAgreementYear === null ? "My agreements" : `${selectedAgreementYear} agreements`}
-          subtitle={selectedAgreementYear === null ? `${approvedAgreements.length} records` : `${yearAgreements.length} records`}
+          subtitle={selectedAgreementYear === null ? `${activeAgreements.length} records` : `${yearAgreements.length} records`}
           right={selectedAgreementYear === null ? undefined : (
             <ActionButton
               label="All years"
@@ -2858,7 +2592,7 @@ function TenantWorkspace({
           )}
         />
         {selectedAgreementYear === null ? agreementYears.length ? agreementYears.map((year) => {
-          const count = approvedAgreements.filter(
+          const count = activeAgreements.filter(
             (agreement) => Number(agreement.startDate.slice(0, 4)) === year,
           ).length;
           return (
@@ -2877,19 +2611,19 @@ function TenantWorkspace({
               <ChevronRight size={17} color={colors.leaf} />
             </Pressable>
           );
-        }) : <EmptyState title="No approved agreements yet" text="Approved rental agreements will appear here when available." /> : yearAgreements.length ? yearAgreements.map((agreement) => (
+        }) : <EmptyState title="No agreements yet" text="Rental agreements will appear here when available." /> : yearAgreements.length ? yearAgreements.map((agreement) => (
           <AgreementCard
             key={agreement.id}
             agreement={agreement}
             asset={assetById.get(agreement.assetId ?? "")}
             onReview={() => onReview(agreement)}
           />
-        )) : <EmptyState title={`No approved agreements in ${selectedAgreementYear}`} text="Choose another year or return to all agreement years." />}
+        )) : <EmptyState title={`No agreements in ${selectedAgreementYear}`} text="Choose another year or return to all agreement years." />}
       </>
     );
   }
 
-  const currentAgreement = approvedAgreements.find((agreement) => agreement.status === "ACTIVE");
+  const currentAgreement = activeAgreements.find((agreement) => agreement.status === "ACTIVE");
   const currentAsset = currentAgreement ? assetById.get(currentAgreement.assetId ?? "") : portal.assets[0];
 
   return (
@@ -2921,15 +2655,15 @@ function TenantWorkspace({
       ) : (
         <Panel><EmptyState title="Your home will show here" text="A property owner can link your account to a unit and agreement." /></Panel>
       )}
-      <Heading title="Agreement status" subtitle="Approval is recorded by the property owner" />
-      {approvedAgreements.length ? approvedAgreements.slice(0, 3).map((agreement) => (
+      <Heading title="Agreements" subtitle="Your current rental agreements" />
+      {activeAgreements.length ? activeAgreements.slice(0, 3).map((agreement) => (
         <AgreementCard
           key={agreement.id}
           agreement={agreement}
           asset={assetById.get(agreement.assetId ?? "")}
           onReview={() => onReview(agreement)}
         />
-      )) : <EmptyState title="No approved agreements yet" text="Approved agreement details will appear here." />}
+      )) : <EmptyState title="No agreements yet" text="Your rental agreement details will appear here." />}
     </>
   );
 }
@@ -3019,14 +2753,13 @@ function AgreementCard({
         <Fact label="Term ends" value={shortDate(agreement.endDate)} />
       </View>
       <Divider />
-      <ApprovalLine role="Owner" time={agreement.ownerApprovedAt} />
       <ActionButton label="View agreement" onPress={onReview} compact variant="secondary" />
     </Panel>
   );
 }
 
 function StatePill({ state }: { state: string }) {
-  const positive = state === "Active" || state === "Approved";
+  const positive = state === "Active";
   return (
     <View style={[styles.statePill, positive ? styles.statePillPositive : styles.statePillPending]}>
       <Text style={[styles.stateText, positive ? styles.stateTextPositive : styles.stateTextPending]}>{state}</Text>
@@ -3048,15 +2781,6 @@ function ReviewFact({ label, value }: { label: string; value: string }) {
     <View style={styles.reviewFact}>
       <Text style={styles.reviewFactLabel}>{label}</Text>
       <Text style={styles.reviewFactValue}>{value}</Text>
-    </View>
-  );
-}
-
-function ApprovalLine({ role, time }: { role: string; time?: string | null }) {
-  return (
-    <View style={styles.approvalLine}>
-      {time ? <Check size={14} color={colors.leaf} /> : <Clock3 size={14} color={colors.gold} />}
-      <Text style={styles.approvalText}>{role} {time ? `approved ${shortDate(time)}` : "approval pending"}</Text>
     </View>
   );
 }
@@ -3515,7 +3239,7 @@ function CreateSheet({
                 {!recordId ? (
                   <>
                     <Field label="Agreement start date (optional)" value={fields.startDate ?? ""} onChangeText={(value) => set("startDate", value)} placeholder="YYYY-MM-DD" />
-                    <Text style={styles.formHint}>The agreement draft will use the selected unit&apos;s duration and start date. Tenant name is the only required tenant field.</Text>
+                    <Text style={styles.formHint}>The agreement will use the selected unit&apos;s duration and start date. Tenant name is the only required tenant field.</Text>
                   </>
                 ) : null}
               </>
@@ -3639,7 +3363,7 @@ export function AgreementReviewSheet({
     { label: "Expiry", title: "Confirm the agreement period" },
     { label: "Advance", title: "Confirm the security deposit" },
     { label: "Terms", title: "Read the agreement terms" },
-    { label: readOnly ? "Review" : "Owner approval", title: "Review the complete agreement" },
+    { label: "Summary", title: "Agreement summary" },
   ];
 
   function update(key: keyof ReviewValues, value: string) {
@@ -3717,12 +3441,12 @@ export function AgreementReviewSheet({
     }
   }
 
-  async function approve() {
+  async function saveAgreement() {
     if (readOnly || !agreement || !session) return;
     const rent = Number(values.monthlyRent);
     const deposit = Number(values.securityDeposit);
     if (!endDate || !Number.isSafeInteger(rent) || rent <= 0 || !Number.isSafeInteger(deposit) || deposit < 0) {
-      setError("Review the start date, monthly rent, and security deposit before approving.");
+      setError("Review the start date, monthly rent, and security deposit before saving.");
       return;
     }
     if (values.terms.length > 2000) {
@@ -3730,7 +3454,7 @@ export function AgreementReviewSheet({
       return;
     }
     if (session.role !== "OWNER") {
-      setError("Only the owner can approve this agreement.");
+      setError("Only the owner can edit this agreement.");
       return;
     }
     const detailsError = validateApprovalDetails();
@@ -3743,7 +3467,7 @@ export function AgreementReviewSheet({
     setBusy(true);
     setError("");
     try {
-      await approveAgreement(session, agreement.id, {
+      await saveAgreementDetails(session, agreement.id, {
         startDate: values.startDate,
         endDate,
         monthlyRent: rent,
@@ -3779,7 +3503,7 @@ export function AgreementReviewSheet({
       });
       onApproved?.();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to approve this agreement.");
+      setError(cause instanceof Error ? cause.message : "Unable to save this agreement.");
     } finally {
       setBusy(false);
     }
@@ -3794,7 +3518,7 @@ export function AgreementReviewSheet({
           </Pressable>
           <View style={styles.flexOne}>
             <Text style={styles.reviewHeaderTitle}>
-              {readOnly ? "Agreement review" : isOwner ? "Owner approval" : "Tenant approval"}
+              {readOnly ? "Agreement details" : "Edit agreement"}
             </Text>
             <Text numberOfLines={1} style={styles.mutedSmall}>{agreement?.agreementNumber || "Rental agreement"}</Text>
           </View>
@@ -4066,13 +3790,6 @@ export function AgreementReviewSheet({
                   </>
                 )}
               </Panel>
-              <Panel style={styles.reviewInfo}>
-                <Text style={styles.cardTitle}>Approval status</Text>
-                <ApprovalLine role="Owner" time={agreement?.ownerApprovedAt} />
-              </Panel>
-              {!isOwner && !agreement?.ownerApprovedAt ? (
-                <Notice message="This agreement is waiting for the owner's approval." />
-              ) : null}
             </>
           ) : null}
 
@@ -4110,11 +3827,10 @@ export function AgreementReviewSheet({
             />
           ) : (
             <ActionButton
-              label="Approve"
-              onPress={() => void approve()}
+              label="Save agreement"
+              onPress={() => void saveAgreement()}
               busy={busy}
               icon={<Check size={16} color={colors.white} />}
-              disabled={!isOwner && !agreement?.ownerApprovedAt}
             />
           )}
           </View>

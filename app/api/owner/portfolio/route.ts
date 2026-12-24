@@ -8,13 +8,14 @@ import {
   createDevCompany,
   createDevOwnerBuilding,
   createDevTenant,
+  assignDevTenantAsset,
   DevPortfolioConflictError,
   deleteDevPortfolioItem,
   DevAgreementConflictError,
   getDevOwnerPortfolio,
   deleteDevPortfolioItems,
   updateDevAsset,
-  updateDevDraftAgreement,
+  updateDevAgreement,
   updateDevPortfolioItem,
 } from "@/lib/dev-store";
 import { getOwnerSession } from "@/lib/session";
@@ -23,10 +24,8 @@ import { getRenewalAgreementTerm } from "@/lib/agreement-year";
 import { shouldUseDatabase } from "@/lib/storage-mode";
 import { formatPartyAddress, PARTY_ADDRESS_LIMITS } from "@/lib/party-address";
 import {
-  requireAgreementReapprovalForAssets,
-  requireAgreementReapprovalForTenant,
   syncAgreementAmountsFromAssets,
-} from "@/lib/agreement-approval-invalidation";
+} from "@/lib/agreement-amounts";
 import {
   addAgreementDuration,
   DEFAULT_AGREEMENT_DURATION_UNIT,
@@ -44,12 +43,6 @@ class PortfolioNotFoundError extends Error {}
 
 function isRecord(value: unknown): value is PortfolioInput {
   return value !== null && typeof value === "object";
-}
-
-function hasChangedValues<T extends object>(current: T, next: Partial<T>) {
-  return (Object.keys(next) as Array<keyof T>).some(
-    (key) => current[key] !== next[key],
-  );
 }
 
 function text(input: PortfolioInput, key: string, maxLength = 255) {
@@ -269,14 +262,12 @@ export async function GET() {
         updatedAt: building.updatedAt,
       })),
       assets: assets.map((asset) => {
-        const latestApprovedAgreement = [...asset.agreements]
-          .filter((agreement) => !agreement.mergedIntoAgreementId && agreement.status === "ACTIVE" && agreement.ownerApprovedAt !== null)
+        const latestAgreement = [...asset.agreements]
+          .filter((agreement) => !agreement.mergedIntoAgreementId && agreement.status === "ACTIVE")
           .sort((left, right) => {
             const yearDifference = right.agreementYear - left.agreementYear;
             if (yearDifference !== 0) return yearDifference;
-            const leftApproved = left.ownerApprovedAt ? new Date(left.ownerApprovedAt).getTime() : 0;
-            const rightApproved = right.ownerApprovedAt ? new Date(right.ownerApprovedAt).getTime() : 0;
-            return rightApproved - leftApproved;
+            return new Date(right.startDate).getTime() - new Date(left.startDate).getTime();
           })[0];
         return {
         id: asset.id,
@@ -287,7 +278,7 @@ export async function GET() {
         unitNumber: asset.unitNumber,
         roomNumber: asset.roomNumber ?? null,
         monthlyRent: asset.monthlyRent,
-        securityDeposit: latestApprovedAgreement?.securityDeposit ?? asset.securityDeposit,
+        securityDeposit: latestAgreement?.securityDeposit ?? asset.securityDeposit,
         externalBuildingId: asset.externalBuildingId ?? null,
         ward: asset.ward ?? null,
         agreementDurationUnit: asset.agreementDurationUnit,
@@ -335,6 +326,186 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid portfolio request." }, { status: 400 });
   }
   const kind = text(body, "kind", 20);
+
+  if (kind === "assign-asset") {
+    const tenantId = text(body, "tenantId", 100);
+    const assetId = text(body, "assetId", 100);
+    const startDate = text(body, "startDate", 10);
+    if (!tenantId || !assetId || !startDate || !isValidIsoDate(startDate)) {
+      return NextResponse.json(
+        { error: "Select an available asset and enter a valid agreement start date." },
+        { status: 400 },
+      );
+    }
+
+    if (!shouldUseDatabase()) {
+      try {
+        const portfolio = await getDevOwnerPortfolio(session.mobileNumber);
+        if (
+          !portfolio?.tenants.some((tenant) => tenant.id === tenantId) ||
+          !portfolio.assets.some((asset) => asset.id === assetId)
+        ) {
+          return NextResponse.json(
+            { error: "Tenant or asset not found in your account." },
+            { status: 404 },
+          );
+        }
+        const result = await assignDevTenantAsset(
+          session.mobileNumber,
+          tenantId,
+          assetId,
+          startDate,
+        );
+        return NextResponse.json(result, { status: 201 });
+      } catch (error) {
+        if (error instanceof DevAgreementConflictError) {
+          return NextResponse.json({ error: error.message }, { status: 409 });
+        }
+        console.error("Unable to assign local owner asset to tenant.", error);
+        return NextResponse.json(
+          { error: error instanceof Error ? error.message : "Unable to assign this asset." },
+          { status: 400 },
+        );
+      }
+    }
+
+    try {
+      const owner = await prisma.propertyOwner.findUnique({
+        where: { mobileNumber: session.mobileNumber },
+        select: { id: true },
+      });
+      if (!owner) return NextResponse.json({ error: "Owner account was not found." }, { status: 404 });
+
+      const result = await prisma.$transaction(async (transaction) => {
+        const tenant = await transaction.tenant.findFirst({
+          where: { id: tenantId, ownerId: owner.id },
+          select: { id: true },
+        });
+        const asset = await transaction.asset.findFirst({
+          where: { id: assetId, building: { ownerId: owner.id } },
+        });
+        if (!tenant || !asset) {
+          throw new PortfolioNotFoundError("Tenant or asset not found in your account.");
+        }
+        const existingAssignment = await transaction.assetTenant.findFirst({
+          where: { assetId },
+          select: { id: true },
+        });
+        if (existingAssignment) {
+          throw new PortfolioConflictError("This unit is already assigned to a tenant.");
+        }
+
+        const durationUnit = asset.agreementDurationUnit === "YEAR" ? "YEAR" : "MONTH";
+        const endDate = addAgreementDuration(startDate, durationUnit, asset.agreementDurationValue);
+        if (!endDate) throw new PortfolioConflictError("Choose a valid agreement start date.");
+        const startsAt = new Date(`${startDate}T00:00:00.000Z`);
+        const endsAt = new Date(`${endDate}T00:00:00.000Z`);
+        const agreementYear = Number(startDate.slice(0, 4));
+        const existingAgreement = await transaction.rentalAgreement.findFirst({
+          where: {
+            assetId,
+            tenantId,
+            agreementYear,
+            status: { not: "CANCELLED" },
+            mergedIntoAgreementId: null,
+          },
+          select: { id: true },
+        });
+        if (existingAgreement) {
+          throw new PortfolioConflictError(
+            "An agreement already exists for this tenant, asset, and year.",
+          );
+        }
+        const overlappingAgreement = await transaction.rentalAgreement.findFirst({
+          where: {
+            assetId,
+            status: "ACTIVE",
+            startDate: { lte: endsAt },
+            endDate: { gte: startsAt },
+          },
+          select: { id: true },
+        });
+        if (overlappingAgreement) {
+          throw new PortfolioConflictError("This asset already has an agreement for those dates.");
+        }
+
+        await transaction.assetTenant.create({ data: { assetId, tenantId } });
+        const agreement = await transaction.rentalAgreement.create({
+          data: {
+            agreementNumber: `RS-${agreementYear}-${randomUUID().slice(0, 8).toUpperCase()}`,
+            assetId,
+            tenantId,
+            agreementYear,
+            startDate: startsAt,
+            endDate: endsAt,
+            monthlyRent: asset.monthlyRent,
+            securityDeposit: asset.securityDeposit,
+            terms: "",
+            importantTerms: "",
+            status: "ACTIVE",
+          },
+        });
+
+        const renewalTerm = getRenewalAgreementTerm(
+          startDate,
+          endDate,
+          new Date(),
+          durationUnit,
+          asset.agreementDurationValue,
+        );
+        let renewalAgreement = null;
+        if (renewalTerm) {
+          const existingRenewal = await transaction.rentalAgreement.findFirst({
+            where: {
+              assetId,
+              tenantId,
+              agreementYear: renewalTerm.year,
+              status: { not: "CANCELLED" },
+              mergedIntoAgreementId: null,
+            },
+            select: { id: true },
+          });
+          if (!existingRenewal) {
+            renewalAgreement = await transaction.rentalAgreement.create({
+              data: {
+                agreementNumber: `RS-${renewalTerm.year}-${randomUUID().slice(0, 8).toUpperCase()}`,
+                assetId,
+                tenantId,
+                agreementYear: renewalTerm.year,
+                startDate: new Date(`${renewalTerm.startDate}T00:00:00.000Z`),
+                endDate: new Date(`${renewalTerm.endDate}T00:00:00.000Z`),
+                monthlyRent: asset.monthlyRent,
+                securityDeposit: asset.securityDeposit,
+                terms: "",
+                importantTerms: "",
+                status: "ACTIVE",
+              },
+            });
+          }
+        }
+        return { agreement, renewalAgreement };
+      });
+      return NextResponse.json(result, { status: 201 });
+    } catch (error) {
+      if (error instanceof PortfolioConflictError) {
+        return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      if (error instanceof PortfolioNotFoundError) {
+        return NextResponse.json({ error: error.message }, { status: 404 });
+      }
+      if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+        return NextResponse.json(
+          { error: "An agreement or assignment already exists for this asset." },
+          { status: 409 },
+        );
+      }
+      console.error("Unable to assign database owner asset to tenant.", error);
+      return NextResponse.json(
+        { error: "Unable to assign this asset. Check the database connection and migrations." },
+        { status: 503 },
+      );
+    }
+  }
 
   if (kind === "agreement") {
     const assetId = text(body, "assetId", 100);
@@ -474,7 +645,7 @@ export async function POST(request: Request) {
           securityDeposit: asset.securityDeposit,
           terms,
           importantTerms: "",
-          status: "DRAFT",
+          status: "ACTIVE",
         },
       });
       return NextResponse.json({ agreement }, { status: 201 });
@@ -590,7 +761,10 @@ export async function POST(request: Request) {
         const postalCode = optionalText(body, "postalCode", PARTY_ADDRESS_LIMITS.postalCode);
         const legacyFullAddress = optionalText(body, "fullAddress", 2000);
         const fullAddress = formatPartyAddress({ addressLine1, addressLine2, district, state, city, postalCode }) || legacyFullAddress;
-        const aadhaarNumber = optionalText(body, "aadhaarNumber", 20);
+        const rawAadhaarNumber = optionalText(body, "aadhaarNumber", 20);
+        const aadhaarNumber = rawAadhaarNumber === null || rawAadhaarNumber === undefined
+          ? rawAadhaarNumber
+          : rawAadhaarNumber.replace(/\D/g, "");
         const fatherName = optionalText(body, "fatherName", 120);
         const email = optionalText(body, "email", 254);
         const photo = photoDataUrl(body);
@@ -721,7 +895,10 @@ export async function POST(request: Request) {
       const postalCode = optionalText(body, "postalCode", PARTY_ADDRESS_LIMITS.postalCode);
       const legacyFullAddress = optionalText(body, "fullAddress", 2000);
       const fullAddress = formatPartyAddress({ addressLine1, addressLine2, district, state, city, postalCode }) || legacyFullAddress;
-      const aadhaarNumber = optionalText(body, "aadhaarNumber", 20);
+      const rawAadhaarNumber = optionalText(body, "aadhaarNumber", 20);
+      const aadhaarNumber = rawAadhaarNumber === null || rawAadhaarNumber === undefined
+        ? rawAadhaarNumber
+        : rawAadhaarNumber.replace(/\D/g, "");
       const fatherName = optionalText(body, "fatherName", 120);
       const email = optionalText(body, "email", 254);
       const photo = photoDataUrl(body);
@@ -754,11 +931,32 @@ export async function POST(request: Request) {
         email,
         photoDataUrl: photo,
       };
+      if (assetId) {
+        const selectedAsset = await prisma.asset.findFirst({
+          where: { id: assetId, building: { ownerId: owner.id } },
+        });
+        if (!selectedAsset) {
+          return NextResponse.json({ error: "Asset not found in your account." }, { status: 404 });
+        }
+        const existingAssignment = await prisma.assetTenant.findFirst({
+          where: { assetId },
+          select: { tenantId: true },
+        });
+        if (existingAssignment) {
+          const existingAssignmentTenant = existingAssignment.tenantId;
+          const existingTenantByMobile = mobileNumber
+            ? await prisma.tenant.findUnique({ where: { mobileNumber }, select: { id: true } })
+            : null;
+          if (!existingTenantByMobile || existingTenantByMobile.id !== existingAssignmentTenant) {
+            return NextResponse.json({ error: "This unit is already assigned to a tenant." }, { status: 409 });
+          }
+        }
+      }
       if (!assetId || !startDate) {
         const existingTenant = mobileNumber
           ? await prisma.tenant.findUnique({ where: { mobileNumber } })
           : null;
-        if (existingTenant && existingTenant.ownerId !== owner.id) {
+        if (existingTenant?.ownerId && existingTenant.ownerId !== owner.id) {
           return NextResponse.json({ error: "This mobile number is already registered with a different owner." }, { status: 409 });
         }
         const tenant = existingTenant
@@ -772,17 +970,26 @@ export async function POST(request: Request) {
                   fatherName: true, email: true, photoDataUrl: true,
                 },
               });
-              const changed = current ? hasChangedValues(current, tenantData) : false;
+              const updatedTenantData = {
+                ...tenantData,
+                aadhaarNumber: tenantData.aadhaarNumber ?? current?.aadhaarNumber ?? null,
+              };
               const updated = await transaction.tenant.update({
                 where: { id: existingTenant.id },
-                data: tenantData,
+                data: { ...updatedTenantData, ownerId: owner.id },
               });
-              if (changed) await requireAgreementReapprovalForTenant(transaction, existingTenant.id);
               return updated;
             })
           : await prisma.tenant.create({
               data: { ownerId: owner.id, ...tenantData },
             });
+        if (assetId) {
+          await prisma.assetTenant.upsert({
+            where: { assetId_tenantId: { assetId, tenantId: tenant.id } },
+            update: {},
+            create: { assetId, tenantId: tenant.id },
+          });
+        }
         return NextResponse.json({ tenant }, { status: 201 });
       }
       const asset = await prisma.asset.findFirst({
@@ -809,7 +1016,7 @@ export async function POST(request: Request) {
         const existingTenant = mobileNumber
           ? await transaction.tenant.findUnique({ where: { mobileNumber } })
           : null;
-        if (existingTenant && existingTenant.ownerId !== owner.id) {
+        if (existingTenant?.ownerId && existingTenant.ownerId !== owner.id) {
           throw new PortfolioConflictError("This mobile number is already registered with a different owner.");
         }
         const tenant = existingTenant
@@ -823,12 +1030,14 @@ export async function POST(request: Request) {
                   fatherName: true, email: true, photoDataUrl: true,
                 },
               });
-              const changed = current ? hasChangedValues(current, tenantData) : false;
+              const updatedTenantData = {
+                ...tenantData,
+                aadhaarNumber: tenantData.aadhaarNumber ?? current?.aadhaarNumber ?? null,
+              };
               const updated = await transaction.tenant.update({
                 where: { id: existingTenant.id },
-                data: tenantData,
+                data: { ...updatedTenantData, ownerId: owner.id },
               });
-              if (changed) await requireAgreementReapprovalForTenant(transaction, existingTenant.id);
               return updated;
             })()
           : await transaction.tenant.create({
@@ -869,7 +1078,7 @@ export async function POST(request: Request) {
             monthlyRent: asset.monthlyRent,
             securityDeposit: asset.securityDeposit,
             terms: "",
-            status: "DRAFT",
+            status: "ACTIVE",
           },
         });
         let renewalAgreement = null;
@@ -895,7 +1104,7 @@ export async function POST(request: Request) {
                 monthlyRent: asset.monthlyRent,
                 securityDeposit: asset.securityDeposit,
                 terms: "",
-                status: "DRAFT",
+                status: "ACTIVE",
               },
             });
           }
@@ -966,11 +1175,11 @@ export async function PATCH(request: Request) {
       importantTerms.length > 4000 ||
       !hasValidElevenMonthTerm(startDate, endDate)
     ) {
-      return NextResponse.json({ error: "Enter valid 11-month draft agreement details." }, { status: 400 });
+      return NextResponse.json({ error: "Enter valid 11-month agreement details." }, { status: 400 });
     }
     if (!shouldUseDatabase()) {
       try {
-        const agreement = await updateDevDraftAgreement(session.mobileNumber, id, {
+        const agreement = await updateDevAgreement(session.mobileNumber, id, {
           startDate,
           endDate,
           monthlyRent,
@@ -980,8 +1189,8 @@ export async function PATCH(request: Request) {
         });
         return NextResponse.json({ agreement });
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Unable to update draft agreement.";
-        console.error("Unable to update local owner draft agreement.", error);
+        const message = error instanceof Error ? error.message : "Unable to update agreement.";
+        console.error("Unable to update local owner agreement.", error);
         return NextResponse.json(
           { error: message },
           { status: error instanceof DevAgreementConflictError ? 409 : 400 },
@@ -1002,8 +1211,6 @@ export async function PATCH(request: Request) {
           tenantId: true,
           agreementYear: true,
           status: true,
-          ownerApprovedAt: true,
-          tenantApprovedAt: true,
         },
       });
       if (!agreement) return NextResponse.json({ error: "Agreement not found in your account." }, { status: 404 });
@@ -1020,10 +1227,7 @@ export async function PATCH(request: Request) {
           securityDeposit,
           terms,
           importantTerms,
-          status: "DRAFT",
-          ownerApprovedAt: null,
-          tenantApprovedAt: null,
-          mandatoryDetailsApprovedAt: null,
+          status: "ACTIVE",
         },
       });
       return NextResponse.json({ agreement: updated });
@@ -1031,8 +1235,8 @@ export async function PATCH(request: Request) {
       if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
         return NextResponse.json({ error: "An agreement already exists for this tenant, unit, and year." }, { status: 409 });
       }
-      console.error("Unable to update database owner draft agreement.", error);
-      return NextResponse.json({ error: "Unable to update draft agreement. Check the database connection." }, { status: 503 });
+      console.error("Unable to update database owner agreement.", error);
+      return NextResponse.json({ error: "Unable to update agreement. Check the database connection." }, { status: 503 });
     }
   }
   if (kind === "company" || kind === "building" || kind === "tenant") {
@@ -1112,75 +1316,32 @@ export async function PATCH(request: Request) {
       if (!owner) return NextResponse.json({ error: "Owner account was not found." }, { status: 404 });
 
       if (kind === "company") {
-        const company = await prisma.$transaction(async (transaction) => {
-          const current = await transaction.company.findFirst({
-            where: { id, ownerId: owner.id },
-            select: {
-              name: true,
-              buildings: { select: { assets: { select: { id: true } } } },
-            },
-          });
-          if (!current) return false;
-          await transaction.company.update({
-            where: { id },
-            data: { name: input.name! },
-          });
-          if (current.name !== input.name) {
-            await requireAgreementReapprovalForAssets(
-              transaction,
-              current.buildings.flatMap((building) => building.assets.map((asset) => asset.id)),
-            );
-          }
-          return true;
+        const company = await prisma.company.updateMany({
+          where: { id, ownerId: owner.id },
+          data: { name: input.name! },
         });
-        if (!company) return NextResponse.json({ error: "Company not found in your account." }, { status: 404 });
+        if (!company.count) return NextResponse.json({ error: "Company not found in your account." }, { status: 404 });
       } else if (kind === "building") {
         const company = await prisma.company.findFirst({
           where: { id: input.companyId!, ownerId: owner.id },
           select: { id: true },
         });
         if (!company) return NextResponse.json({ error: "Company not found in your account." }, { status: 404 });
-        const building = await prisma.$transaction(async (transaction) => {
-          const current = await transaction.building.findFirst({
-            where: { id, ownerId: owner.id },
-            select: {
-              name: true, address: true, city: true, state: true, postalCode: true,
-              panchayat: true, companyId: true,
-              assets: { select: { id: true } },
-            },
-          });
-          if (!current) return false;
-          const changed =
-            current.name !== input.name ||
-            current.address !== input.address ||
-            current.city !== input.city ||
-            current.state !== input.state ||
-            current.postalCode !== input.postalCode ||
-            current.panchayat !== input.panchayat ||
-            current.companyId !== input.companyId;
-          await transaction.building.update({
-            where: { id },
-            data: {
-              companyId: input.companyId,
-              name: input.name!,
-              address: input.address!,
-              city: input.city!,
-              state: input.state!,
-              postalCode: input.postalCode!,
-              panchayat: input.panchayat,
-              ownerName: owner.fullName,
-              ownerMobile: session.mobileNumber,
-            },
-          });
-          if (changed) {
-            await requireAgreementReapprovalForAssets(
-              transaction,
-              current.assets.map((asset) => asset.id),
-            );
-          }
-          return true;
+        const building = await prisma.building.updateMany({
+          where: { id, ownerId: owner.id },
+          data: {
+            companyId: input.companyId,
+            name: input.name!,
+            address: input.address!,
+            city: input.city!,
+            state: input.state!,
+            postalCode: input.postalCode!,
+            panchayat: input.panchayat,
+            ownerName: owner.fullName,
+            ownerMobile: session.mobileNumber,
+          },
         });
-        if (!building) return NextResponse.json({ error: "Property not found in your account." }, { status: 404 });
+        if (!building.count) return NextResponse.json({ error: "Property not found in your account." }, { status: 404 });
       } else {
         const duplicate = input.mobileNumber
           ? await prisma.tenant.findFirst({
@@ -1189,18 +1350,7 @@ export async function PATCH(request: Request) {
             })
           : null;
         if (duplicate) return NextResponse.json({ error: "This mobile number is already registered." }, { status: 409 });
-        const tenant = await prisma.$transaction(async (transaction) => {
-          const current = await transaction.tenant.findFirst({
-            where: { id, ownerId: owner.id },
-            select: {
-              fullName: true, mobileNumber: true, businessName: true, businessNature: true,
-              fullAddress: true, addressLine1: true, addressLine2: true, district: true,
-              state: true, city: true, postalCode: true, aadhaarNumber: true,
-              fatherName: true, email: true, photoDataUrl: true,
-            },
-          });
-          if (!current) return false;
-          const data = {
+        const data = {
             fullName: input.fullName!,
             mobileNumber: input.mobileNumber,
             businessName: input.businessName,
@@ -1216,15 +1366,9 @@ export async function PATCH(request: Request) {
             fatherName: input.fatherName,
             email: input.email,
             photoDataUrl: input.photoDataUrl,
-          };
-          const changed = Object.entries(data).some(
-            ([key, value]) => current[key as keyof typeof current] !== value,
-          );
-          await transaction.tenant.update({ where: { id }, data });
-          if (changed) await requireAgreementReapprovalForTenant(transaction, id);
-          return true;
-        });
-        if (!tenant) return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
+        };
+        const tenant = await prisma.tenant.updateMany({ where: { id, ownerId: owner.id }, data });
+        if (!tenant.count) return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
       }
       return NextResponse.json({ success: true });
     } catch (error) {
@@ -1362,7 +1506,6 @@ export async function PATCH(request: Request) {
       });
       if (changed) {
         await syncAgreementAmountsFromAssets(transaction, [assetId]);
-        await requireAgreementReapprovalForAssets(transaction, [assetId]);
       }
       return updated;
     });

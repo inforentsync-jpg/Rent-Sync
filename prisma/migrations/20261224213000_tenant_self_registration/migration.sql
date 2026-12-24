@@ -1,0 +1,1 @@
+ALTER TABLE "tenants" ALTER COLUMN "ownerId" DROP NOT NULL;
