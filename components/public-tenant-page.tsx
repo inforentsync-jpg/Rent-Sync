@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -513,9 +513,11 @@ function PublicTenantProfileCompletion({  token,
     Object.fromEntries(publicTenantProfileFieldNames.map((field) => [field, data.tenant[field] ?? ""])),
   );
   const [showForm, setShowForm] = useState(false);
+  const [currentStep, setCurrentStep] = useState(0);
   const [selectedAssetId, setSelectedAssetId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
 
   function renderProfileFields(fields: PublicTenantProfileField[]) {
     return fields.map((field) => (
@@ -534,6 +536,7 @@ function PublicTenantProfileCompletion({  token,
             required={field !== "addressLine2" && field !== "email"}
             type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
             inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
+            pattern={field === "mobileNumber" ? "[0-9]{10,15}" : field === "aadhaarNumber" ? "[0-9]{12}" : undefined}
             maxLength={publicTenantProfileFields[field].maxLength}
             autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
             placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
@@ -544,6 +547,18 @@ function PublicTenantProfileCompletion({  token,
         </label>
       </Fragment>
     ));
+  }
+
+  function goToNextStep() {
+    if (saving || !formRef.current?.reportValidity()) return;
+    setError("");
+    setCurrentStep((step) => Math.min(step + 1, 2));
+  }
+
+  function openForm() {
+    setCurrentStep(0);
+    setError("");
+    setShowForm(true);
   }
 
   useEffect(() => {
@@ -563,6 +578,10 @@ function PublicTenantProfileCompletion({  token,
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (currentStep < 2) {
+      goToNextStep();
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -626,7 +645,7 @@ function PublicTenantProfileCompletion({  token,
             </p>
             <button
               type="button"
-              onClick={() => setShowForm(true)}
+              onClick={openForm}
               className="group mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-white px-5 text-[13px] font-bold text-[#174c38] shadow-lg shadow-black/10 transition hover:-translate-y-0.5 hover:bg-[#f1f8f2] sm:mt-7 sm:w-auto"
             >
               Add missing details <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" />
@@ -683,60 +702,79 @@ function PublicTenantProfileCompletion({  token,
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={(event) => void submit(event)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 min-[380px]:px-5 sm:px-7 sm:py-6">
+            <nav aria-label="Tenant profile steps" className="grid shrink-0 grid-cols-3 gap-1.5 border-b border-[#edf1ed] px-4 py-3 min-[380px]:px-5 sm:gap-2 sm:px-7">
+              {["Personal Details", "Business Details", "Asset Details"].map((title, index) => (
+                <button
+                  key={title}
+                  type="button"
+                  aria-current={currentStep === index ? "step" : undefined}
+                  disabled={index > currentStep || saving}
+                  onClick={() => {
+                    if (index < currentStep) setCurrentStep(index);
+                  }}
+                  className={`min-h-9 rounded-lg px-1.5 text-[9px] font-bold transition min-[380px]:px-2 min-[380px]:text-[10px] sm:min-h-10 sm:text-[11px] ${
+                    currentStep === index
+                      ? "bg-[#176b4b] text-white shadow-sm"
+                      : index < currentStep
+                        ? "bg-[#eaf5ed] text-[#245c40] hover:bg-[#dcefe2]"
+                        : "bg-[#f4f7f4] text-[#a0aca3]"
+                  } disabled:cursor-not-allowed`}
+                >
+                  {title}
+                </button>
+              ))}
+            </nav>
+            <form ref={formRef} onSubmit={(event) => void submit(event)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 min-[380px]:px-5 sm:px-7 sm:py-6">
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-[#f6faf6] px-3 py-2.5 sm:mb-5 sm:gap-3 sm:px-4 sm:py-3">
-                <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">All profile details are shown. You can edit completed fields too. Enter your residential address as shown on your Aadhaar card, not your business address.</p>
+                <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">Complete each section to finish your profile. Use Next to continue.</p>
               </div>
-              <section className="mb-4 rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
-                <h3 className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#245c40]">Personal Details</h3>
+              {currentStep === 0 ? (
                 <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
                   {renderProfileFields(tenantPersonalProfileFields)}
                 </div>
-              </section>
-              <section className="mb-4 rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
-                <h3 className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#245c40]">Business Details</h3>
+              ) : currentStep === 1 ? (
                 <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
                   {renderProfileFields(tenantBusinessProfileFields)}
                 </div>
-              </section>
-              <section className="mb-4 rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
-                <h3 className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#245c40]">Asset Details</h3>
-                {data.canAssignAsset ? (
-                  <label className="block text-[11px] font-semibold text-[#3d5144]">
-                    Vacant asset lookup (optional)
-                    <select
-                      value={selectedAssetId}
-                      disabled={!data.vacantAssets.length}
-                      onChange={(event) => setSelectedAssetId(event.target.value)}
-                      className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
-                    >
-                      <option value="">
-                        {data.vacantAssets.length ? "Complete profile without assigning an asset" : "No vacant assets available"}
-                      </option>
-                      {data.vacantAssets.map((asset) => (
-                        <option key={asset.id} value={asset.id}>
-                          {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+              ) : (
+                <section className="rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
+                  {data.canAssignAsset ? (
+                    <label className="block text-[11px] font-semibold text-[#3d5144]">
+                      Vacant asset lookup (optional)
+                      <select
+                        value={selectedAssetId}
+                        disabled={!data.vacantAssets.length}
+                        onChange={(event) => setSelectedAssetId(event.target.value)}
+                        className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
+                      >
+                        <option value="">
+                          {data.vacantAssets.length ? "Complete profile without assigning an asset" : "No vacant assets available"}
                         </option>
+                        {data.vacantAssets.map((asset) => (
+                          <option key={asset.id} value={asset.id}>
+                            {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
+                        Only vacant units are listed. Your selected unit will be assigned when you save your profile.
+                      </span>
+                    </label>
+                  ) : data.assignedAssets.length ? (
+                    <div className="space-y-2">
+                      {data.assignedAssets.map((asset) => (
+                        <p key={asset.id} className="rounded-lg bg-[#f6faf6] px-3 py-2 text-[11px] font-semibold text-[#3d5144]">
+                          {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                        </p>
                       ))}
-                    </select>
-                    <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
-                      Only vacant units are listed. Your selected unit will be assigned when you save your profile.
-                    </span>
-                  </label>
-                ) : data.assignedAssets.length ? (
-                  <div className="space-y-2">
-                    {data.assignedAssets.map((asset) => (
-                      <p key={asset.id} className="rounded-lg bg-[#f6faf6] px-3 py-2 text-[11px] font-semibold text-[#3d5144]">
-                        {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
-                      </p>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] leading-5 text-[#78857d]">
-                    No asset is currently assigned. Contact the property owner to arrange an assignment.
-                  </p>
-                )}
-              </section>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] leading-5 text-[#78857d]">
+                      No asset is currently assigned. Contact the property owner to arrange an assignment.
+                    </p>
+                  )}
+                </section>
+              )}
               {error ? <p role="alert" className="mt-4 rounded-xl border border-[#f0d7ca] bg-[#fff7f2] px-4 py-3 text-[12px] leading-5 text-[#995634]">{error}</p> : null}
               <div className="mt-5 flex flex-col-reverse gap-2 border-t border-[#edf1ed] pt-4 sm:mt-6 sm:flex-row sm:justify-end sm:gap-2.5 sm:pt-5">
                 <button
@@ -747,9 +785,29 @@ function PublicTenantProfileCompletion({  token,
                 >
                   Cancel
                 </button>
-                <button type="submit" disabled={saving} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#176b4b] px-5 text-[12px] font-bold text-white shadow-[0_10px_22px_-14px_rgba(23,107,75,0.8)] transition hover:bg-[#10583c] disabled:cursor-wait disabled:opacity-60">
-                  {saving ? "Saving profile..." : "Save profile"} {!saving ? <ArrowRight size={15} /> : null}
-                </button>
+                {currentStep > 0 ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setCurrentStep((step) => Math.max(step - 1, 0))}
+                    className="min-h-11 rounded-xl border border-[#e1e9e2] px-5 text-[12px] font-semibold text-[#54665a] transition hover:bg-[#f7faf7] disabled:opacity-50"
+                  >
+                    Back
+                  </button>
+                ) : null}
+                {currentStep < 2 ? (
+                  <button
+                    type="button"
+                    onClick={goToNextStep}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#176b4b] px-5 text-[12px] font-bold text-white shadow-[0_10px_22px_-14px_rgba(23,107,75,0.8)] transition hover:bg-[#10583c]"
+                  >
+                    Next <ArrowRight size={15} />
+                  </button>
+                ) : (
+                  <button type="submit" disabled={saving} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#176b4b] px-5 text-[12px] font-bold text-white shadow-[0_10px_22px_-14px_rgba(23,107,75,0.8)] transition hover:bg-[#10583c] disabled:cursor-wait disabled:opacity-60">
+                    {saving ? "Saving profile..." : "Save profile"} {!saving ? <ArrowRight size={15} /> : null}
+                  </button>
+                )}
               </div>
             </form>
           </section>
