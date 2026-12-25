@@ -59,6 +59,7 @@ import {
   authenticatedRequest,
   createTenantPublicProfileLink,
   createPortfolioItem,
+  deletePortfolioItem,
   downloadOwnerAgreementDocument,
   getAdminAccounts,
   getOwnerPortfolio,
@@ -1639,7 +1640,7 @@ function ownerModuleRows(module: OwnerModule, portfolio: Portfolio) {
       return portfolio.tenants.map((tenant) => ({
         id: tenant.id,
         title: tenant.fullName,
-        subtitle: tenant.mobileNumber ? `+${tenant.mobileNumber}` : "No mobile number",
+        subtitle: `${tenant.mobileNumber ? `+${tenant.mobileNumber}` : "No mobile number"} · Aadhaar: ${tenant.aadhaarNumber || "—"}`,
       }));
     case "agreements":
       return portfolio.agreements.filter(isActiveAgreement).map((agreement) => {
@@ -1708,6 +1709,8 @@ function OwnerRecordDetail({
   const [mergeError, setMergeError] = useState("");
   const [buildingDeleteBusy, setBuildingDeleteBusy] = useState(false);
   const [buildingDeleteError, setBuildingDeleteError] = useState("");
+  const [tenantDeleteBusy, setTenantDeleteBusy] = useState(false);
+  const [tenantDeleteError, setTenantDeleteError] = useState("");
   const record = module === "companies" ? portfolio.companies.find((item) => item.id === recordId)
     : module === "buildings" ? portfolio.buildings.find((item) => item.id === recordId)
       : module === "assets" ? portfolio.assets.find((item) => item.id === recordId)
@@ -1789,6 +1792,29 @@ function OwnerRecordDetail({
       setTenantResetError(cause instanceof Error ? cause.message : "Unable to reset tenant details.");
     } finally {
       setTenantResetBusy(false);
+    }
+  }
+
+  async function deleteTenant() {
+    if (tenantDeleteBusy || module !== "tenants") return;
+    const tenant = record as Tenant;
+    const confirmed = await confirmAction(
+      "Delete this tenant?",
+      "Related agreements will be marked expired and retained in agreement history. This cannot be undone.",
+      "Delete tenant",
+    );
+    if (!confirmed) return;
+
+    setTenantDeleteBusy(true);
+    setTenantDeleteError("");
+    try {
+      await deletePortfolioItem<{ success: boolean }>(session, "tenant", tenant.id);
+      await onChanged();
+      onNavigate("tenants", null);
+    } catch (cause) {
+      setTenantDeleteError(cause instanceof Error ? cause.message : "Unable to delete this tenant.");
+    } finally {
+      setTenantDeleteBusy(false);
     }
   }
 
@@ -2216,10 +2242,24 @@ function OwnerRecordDetail({
                 label="Reset tenant details"
                 variant="danger"
                 busy={tenantResetBusy}
-                disabled={tenantPublicBusy}
+                disabled={tenantPublicBusy || tenantDeleteBusy}
                 onPress={() => void resetTenantProfile()}
               />
               {tenantResetError ? <Notice message={tenantResetError} /> : null}
+            </View>
+            <View style={{ borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 14, gap: 9 }}>
+              <Text style={styles.cardTitle}>Delete tenant</Text>
+              <Text style={styles.ownerHint}>
+                Related agreements will be expired and remain in agreement history.
+              </Text>
+              <ActionButton
+                label="Delete tenant"
+                variant="danger"
+                busy={tenantDeleteBusy}
+                disabled={tenantPublicBusy || tenantResetBusy}
+                onPress={() => void deleteTenant()}
+              />
+              {tenantDeleteError ? <Notice message={tenantDeleteError} /> : null}
             </View>
           </Panel>
         ) : null}
@@ -2953,6 +2993,7 @@ function CreateSheet({
     }
     return portfolio.assets.filter((asset) => !assignedAssetIds.has(asset.id));
   }, [portfolio]);
+  const selectedRentalUnit = availableRentalUnits.find((asset) => asset.id === fields.assetId);
 
   function set(key: string, value: string) {
     setFields((current) => ({ ...current, [key]: value }));
@@ -3063,8 +3104,19 @@ function CreateSheet({
           ksrbId: fields.ksrbId ?? "",
         };
       } else {
-        if (!recordId && fields.assetId && !availableRentalUnits.some((asset) => asset.id === fields.assetId)) {
-          throw new Error("Choose an available rental unit that is not already assigned to a tenant.");
+        let agreementStartDate: string | undefined;
+        if (!recordId) {
+          if (!selectedRentalUnit) {
+            throw new Error("Select an available vacant unit before creating the tenant and agreement.");
+          }
+          agreementStartDate = fields.startDate === undefined ? localToday() : fields.startDate.trim();
+          if (!agreementStartDate || !addAgreementDuration(
+            agreementStartDate,
+            selectedRentalUnit.agreementDurationUnit ?? DEFAULT_AGREEMENT_DURATION_UNIT,
+            selectedRentalUnit.agreementDurationValue ?? DEFAULT_AGREEMENT_DURATION_VALUE,
+          )) {
+            throw new Error("Enter a valid agreement start date.");
+          }
         }
         const digits = (fields.mobileNumber ?? "").replace(/\D/g, "");
         const mobile = digits.length === 10 ? `91${digits}` : digits;
@@ -3085,7 +3137,9 @@ function CreateSheet({
           fatherName: fields.fatherName ?? "",
           email: fields.email ?? "",
           photoDataUrl: fields.photoDataUrl ?? "",
-          ...(fields.assetId && fields.startDate ? { assetId: fields.assetId, startDate: fields.startDate } : {}),
+          ...(selectedRentalUnit && agreementStartDate
+            ? { assetId: selectedRentalUnit.id, startDate: agreementStartDate }
+            : {}),
         };
       }
       if (recordId) {
@@ -3110,6 +3164,7 @@ function CreateSheet({
         kind === "asset" ? "unit" :
           kind === "tenant" ? "tenant" : ""
   }`;
+  const actionLabel = kind === "tenant" && !recordId ? "Create agreement" : title;
 
   return (
     <Modal visible={Boolean(kind)} animationType="slide" transparent={false} onRequestClose={onClose}>
@@ -3184,13 +3239,28 @@ function CreateSheet({
               <>
                 {!recordId && availableRentalUnits.length ? (
                   <SelectField
-                    label="Rental unit (optional)"
-                    options={availableRentalUnits.map((item) => ({ id: item.id, label: `${item.name} · ${item.unitNumber}` }))}
+                    label="Vacant rental unit *"
+                    options={availableRentalUnits.map((item) => {
+                      const buildingName = item.buildingName ??
+                        portfolio?.buildings.find((building) => building.id === item.buildingId)?.name;
+                      return {
+                        id: item.id,
+                        label: `${item.name} · Unit ${item.unitNumber}${buildingName ? ` · ${buildingName}` : ""}`,
+                      };
+                    })}
                     value={fields.assetId ?? ""}
                     onChange={(value) => set("assetId", value)}
                   />
                 ) : !recordId && portfolio?.assets.length ? (
-                  <Notice message="All units are assigned. You can still save the tenant profile without a rental assignment." />
+                  <Notice message="All units are assigned. Add a vacant unit before creating a tenant agreement." />
+                ) : null}
+                {!recordId && selectedRentalUnit ? (
+                  <Panel style={styles.ownerPanel}>
+                    <Text style={styles.cardTitle}>{selectedRentalUnit.name} · Unit {selectedRentalUnit.unitNumber}</Text>
+                    <Text style={styles.ownerHint}>
+                      Monthly rent {money(selectedRentalUnit.monthlyRent)} · Advance {money(selectedRentalUnit.securityDeposit)}
+                    </Text>
+                  </Panel>
                 ) : null}
                 {!recordId ? <Pressable
                   accessibilityRole="button"
@@ -3228,7 +3298,14 @@ function CreateSheet({
                 <Field label="City (optional)" value={fields.city ?? ""} onChangeText={(value) => set("city", value)} maxLength={40} />
                 <Field label="Postal code (optional)" value={fields.postalCode ?? ""} onChangeText={(value) => set("postalCode", value.replace(/\D/g, "").slice(0, 12))} keyboardType="number-pad" maxLength={12} />
                 <Field label="Mobile number (optional)" value={fields.mobileNumber ?? ""} onChangeText={(value) => set("mobileNumber", value)} keyboardType="phone-pad" maxLength={15} />
-                <Field label="Aadhaar number (optional)" value={fields.aadhaarNumber ?? ""} onChangeText={(value) => set("aadhaarNumber", value.replace(/\D/g, "").slice(0, 12))} keyboardType="number-pad" maxLength={12} />
+                <Field
+                  label={recordId && fields.aadhaarNumber ? "Aadhaar number (locked)" : "Aadhaar number (optional)"}
+                  value={fields.aadhaarNumber ?? ""}
+                  onChangeText={(value) => set("aadhaarNumber", value.replace(/\D/g, "").slice(0, 12))}
+                  editable={!recordId || !fields.aadhaarNumber}
+                  keyboardType="number-pad"
+                  maxLength={12}
+                />
                 <Field label="Father's name (optional)" value={fields.fatherName ?? ""} onChangeText={(value) => set("fatherName", value)} maxLength={120} />
                 <Field label="Email address (optional)" value={fields.email ?? ""} onChangeText={(value) => set("email", value)} keyboardType="email-address" autoCapitalize="none" />
                 <Pressable accessibilityRole="button" onPress={() => void chooseTenantPhoto()} style={styles.contactPickerButton}>
@@ -3238,8 +3315,8 @@ function CreateSheet({
                 {fields.photoDataUrl ? <Image source={{ uri: fields.photoDataUrl }} style={{ width: 96, height: 96, borderRadius: 12 }} /> : null}
                 {!recordId ? (
                   <>
-                    <Field label="Agreement start date (optional)" value={fields.startDate ?? ""} onChangeText={(value) => set("startDate", value)} placeholder="YYYY-MM-DD" />
-                    <Text style={styles.formHint}>The agreement will use the selected unit&apos;s duration and start date. Tenant name is the only required tenant field.</Text>
+                    <Field label="Agreement start date *" value={fields.startDate ?? localToday()} onChangeText={(value) => set("startDate", value)} placeholder="YYYY-MM-DD" />
+                    <Text style={styles.formHint}>Select a vacant unit and agreement start date to create the tenant and agreement together.</Text>
                   </>
                 ) : null}
               </>
@@ -3248,11 +3325,11 @@ function CreateSheet({
               <Notice message={kind === "building" ? "Add a company before creating a property." : kind === "asset" ? "Add a property before creating a unit." : "Add a unit before creating a tenant."} />
             ) : null}
             {error ? <Notice message={error} /> : null}
-            <ActionButton label={title} onPress={() => void submit()} busy={busy} disabled={
+            <ActionButton label={actionLabel} onPress={() => void submit()} busy={busy} disabled={
               Boolean(kind === "building" && !portfolio?.companies.length) ||
               Boolean(kind === "asset" && !portfolio?.buildings.length) ||
-              Boolean(kind === "tenant" && !recordId && fields.assetId &&
-                !availableRentalUnits.some((asset) => asset.id === fields.assetId))
+              Boolean(kind === "tenant" && !portfolio?.assets.length) ||
+              Boolean(kind === "tenant" && !recordId && !selectedRentalUnit)
             } />
         </ScrollView>
       </View>
