@@ -58,6 +58,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
         id: true,
         fullName: true,
         mobileNumber: true,
+        email: true,
         businessName: true,
         businessNature: true,
         addressLine1: true,
@@ -74,14 +75,6 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       return NextResponse.json({ error: "This shared tenant page is unavailable." }, { status: 404 });
     }
 
-    const missingFields = getMissingFields(tenant);
-    if (!missingFields.length) {
-      return NextResponse.json(
-        { error: "This tenant profile is already complete. Contact the property owner to change saved details." },
-        { status: 409, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
     let body: unknown;
     try {
       body = await request.json();
@@ -89,11 +82,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
     }
     if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Submit the missing tenant profile fields." }, { status: 400 });
+      return NextResponse.json({ error: "Submit valid tenant profile fields." }, { status: 400 });
     }
     const submitted = body as Record<string, unknown>;
     const allowedFields = new Set<PublicTenantProfileField>(publicTenantProfileFieldNames);
-    const updates: Partial<Record<PublicTenantProfileField, string>> = {};
+    const updates: Partial<Record<Exclude<PublicTenantProfileField, "email">, string>> = {};
+    let emailUpdate: string | null | undefined;
 
     for (const [field, rawValue] of Object.entries(submitted)) {
       if (!Object.hasOwn(publicTenantProfileFields, field) || !allowedFields.has(field as PublicTenantProfileField)) {
@@ -109,7 +103,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       const fieldName = field as PublicTenantProfileField;
       const value = rawValue.trim();
       const fieldRule = publicTenantProfileFields[fieldName];
-      if ((!value && fieldName !== "addressLine2") || value.length > fieldRule.maxLength) {
+      const optionalField = fieldName === "addressLine2" || fieldName === "email";
+      if ((!value && !optionalField) || value.length > fieldRule.maxLength) {
         return NextResponse.json(
           { error: `Enter ${fieldRule.label.toLowerCase()} (maximum ${fieldRule.maxLength} characters).` },
           { status: 400 },
@@ -124,12 +119,18 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       if (fieldName === "aadhaarNumber" && !/^\d{12}$/.test(normalized)) {
         return NextResponse.json({ error: "Aadhaar number must contain exactly 12 digits." }, { status: 400 });
       }
-      if ((tenant[fieldName] ?? "") !== normalized) {
+      if (fieldName === "email" && normalized && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+        return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+      }
+      if (fieldName === "email") {
+        const storedEmail = normalized || null;
+        if ((tenant.email ?? null) !== storedEmail) emailUpdate = storedEmail;
+      } else if ((tenant[fieldName] ?? "") !== normalized) {
         updates[fieldName] = normalized;
       }
     }
 
-    const updatedTenant = { ...tenant, ...updates };
+    const updatedTenant = { ...tenant, ...updates, ...(emailUpdate !== undefined ? { email: emailUpdate } : {}) };
     const remainingFields = getMissingFields(updatedTenant);
     if (remainingFields.length) {
       return NextResponse.json(
@@ -146,10 +147,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       city: updatedTenant.city,
       postalCode: updatedTenant.postalCode,
     };
-    if (Object.keys(updates).length) {
+    if (Object.keys(updates).length || emailUpdate !== undefined) {
       await prisma.tenant.update({
         where: { id: tenant.id },
-        data: { ...updates, fullAddress: formatPartyAddress(address) },
+        data: {
+          ...updates,
+          ...(emailUpdate !== undefined ? { email: emailUpdate } : {}),
+          fullAddress: formatPartyAddress(address),
+        },
       });
     }
 

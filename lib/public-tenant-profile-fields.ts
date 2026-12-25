@@ -1,6 +1,7 @@
 export const publicTenantProfileFields = {
   fullName: { label: "Full name (as per Aadhaar)", maxLength: 120 },
   mobileNumber: { label: "Mobile number", maxLength: 15 },
+  email: { label: "Email address", maxLength: 254 },
   businessName: { label: "Business name", maxLength: 160 },
   businessNature: { label: "Business nature", maxLength: 160 },
   addressLine1: { label: "Address line 1", maxLength: 60 },

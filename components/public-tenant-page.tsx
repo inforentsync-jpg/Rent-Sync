@@ -10,6 +10,7 @@ import {
   CircleAlert,
   FileDown,
   LogOut,
+  Pencil,
   ShieldCheck,
   Sparkles,
   X,
@@ -69,6 +70,9 @@ const tenantProfileDisplayOrder: PublicTenantProfileField[] = [
   "fatherName",
   "fullName",
   "mobileNumber",
+  "email",
+  "businessName",
+  "businessNature",
   "addressLine1",
   "addressLine2",
   "district",
@@ -76,8 +80,6 @@ const tenantProfileDisplayOrder: PublicTenantProfileField[] = [
   "city",
   "postalCode",
   "aadhaarNumber",
-  "businessName",
-  "businessNature",
 ];
 
 function formatDate(value: string) {
@@ -92,6 +94,7 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
   const today = new Date().toISOString().slice(0, 10);
   const agreementYears = [...new Set(data.agreements.map((agreement) => agreement.startDate.slice(0, 4)))].sort((a, b) => b.localeCompare(a));
   const [selectedAgreementYear, setSelectedAgreementYear] = useState<string | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
   const activeAgreementYear = selectedAgreementYear ?? agreementYears[0] ?? null;
   const currentAgreements = data.agreements.filter((agreement) => {
     if (agreement.status === "CANCELLED") return false;
@@ -192,7 +195,15 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
         <section className="mt-4 rounded-[28px] border border-[#e1ebdf] bg-white/90 p-4 shadow-[0_18px_30px_-26px_rgba(19,36,31,0.35)] backdrop-blur-sm">
           <div className="mb-3 flex items-center justify-between">
             <p className="text-[9px] font-black uppercase tracking-[0.16em] text-[#7f9184]">Profile</p>
-            <span className="rounded-full bg-[#edf8ef] px-2 py-1 text-[8px] font-bold uppercase tracking-[0.12em] text-[#2d6d4d]">Info</span>
+            <button
+              type="button"
+              aria-label="Edit tenant profile"
+              title="Edit tenant profile"
+              onClick={() => setEditingProfile(true)}
+              className="grid size-8 place-items-center rounded-full bg-[#edf8ef] text-[#2d6d4d] transition hover:bg-[#dff1e3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2d6d4d] focus-visible:ring-offset-2"
+            >
+              <Pencil size={14} />
+            </button>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             {tenantFields.map((field) => (
@@ -322,7 +333,147 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
           </div>
         </section>
       </div>
+      {editingProfile ? (
+        <PublicTenantProfileEditor token={token} data={data} onClose={() => setEditingProfile(false)} />
+      ) : null}
     </main>
+  );
+}
+
+function PublicTenantProfileEditor({
+  token,
+  data,
+  onClose,
+}: {
+  token: string;
+  data: PublicTenantData;
+  onClose: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(publicTenantProfileFieldNames.map((field) => [field, data.tenant[field] ?? ""])),
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape" && !saving) onClose();
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [onClose, saving]);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/public/tenants/${encodeURIComponent(token)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(
+          publicTenantProfileFieldNames.map((field) => [field, values[field] ?? ""]),
+        )),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+          ? payload.error
+          : "Unable to save your tenant profile.";
+        throw new Error(message);
+      }
+      window.location.reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to save your tenant profile.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-[#10251bcc] p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) onClose();
+      }}
+    >
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-tenant-profile-title"
+        className="my-auto flex max-h-[100dvh] w-full max-w-[620px] flex-col overflow-hidden rounded-t-[24px] border border-white/70 bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_36px_100px_-32px_rgba(0,0,0,0.55)] sm:max-h-[calc(100dvh-3rem)] sm:rounded-[30px] sm:pb-0"
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#edf1ed] px-4 py-4 min-[380px]:px-5 sm:gap-4 sm:px-7 sm:py-6">
+          <div>
+            <p className="text-[9px] font-black uppercase tracking-[0.17em] text-[#6c8c77]">Tenant profile</p>
+            <h2 id="edit-tenant-profile-title" className="mt-1 text-[18px] font-bold tracking-[-0.045em] text-[#203328] min-[380px]:text-[20px] sm:text-[23px]">
+              Edit profile details
+            </h2>
+            <p className="mt-1 text-[10px] leading-4 text-[#78857d] sm:text-[11px] sm:leading-5">
+              Update your contact and identity details. Use your residential address as shown on your Aadhaar card.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close profile editor"
+            disabled={saving}
+            onClick={onClose}
+            className="grid size-10 shrink-0 place-items-center rounded-xl text-[#738078] transition hover:bg-[#f1f5f1] hover:text-[#203328] disabled:opacity-50"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <form onSubmit={(event) => void submit(event)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 min-[380px]:px-5 sm:px-7 sm:py-6">
+          <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
+            {tenantProfileDisplayOrder.map((field) => (
+              <Fragment key={field}>
+                {field === "addressLine1" ? (
+                  <div className="col-span-full border-t border-[#edf1ed] pt-3">
+                    <p className="text-[11px] font-bold text-[#3d5144]">Address as per Aadhaar card</p>
+                    <p className="mt-1 text-[10px] leading-4 text-[#78857d]">Enter your residential address, not your business address.</p>
+                  </div>
+                ) : null}
+                <label className="text-[11px] font-semibold text-[#3d5144]">
+                  {publicTenantProfileFields[field].label}
+                  {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+                  {field === "email" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+                  <input
+                    required={field !== "addressLine2" && field !== "email"}
+                    type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
+                    inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
+                    maxLength={publicTenantProfileFields[field].maxLength}
+                    autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
+                    placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
+                    value={values[field] ?? ""}
+                    onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
+                    className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
+                  />
+                </label>
+              </Fragment>
+            ))}
+          </div>
+          {error ? <p role="alert" className="mt-4 rounded-xl border border-[#f0d7ca] bg-[#fff7f2] px-4 py-3 text-[12px] leading-5 text-[#995634]">{error}</p> : null}
+          <div className="mt-5 flex flex-col-reverse gap-2 border-t border-[#edf1ed] pt-4 sm:mt-6 sm:flex-row sm:justify-end sm:gap-2.5 sm:pt-5">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onClose}
+              className="min-h-11 rounded-xl border border-[#e1e9e2] px-5 text-[12px] font-semibold text-[#54665a] transition hover:bg-[#f7faf7] disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#176b4b] px-5 text-[12px] font-bold text-white shadow-[0_10px_22px_-14px_rgba(23,107,75,0.8)] transition hover:bg-[#10583c] disabled:cursor-wait disabled:opacity-60">
+              {saving ? "Saving profile..." : "Save profile"} {!saving ? <ArrowRight size={15} /> : null}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
   );
 }
 function PublicTenantProfileCompletion({  token,
@@ -488,12 +639,13 @@ function PublicTenantProfileCompletion({  token,
                     <label className="text-[11px] font-semibold text-[#3d5144]">
                       {publicTenantProfileFields[field].label}
                       {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+                      {field === "email" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
                       <input
-                        required={field !== "addressLine2"}
-                        type={field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
+                        required={field !== "addressLine2" && field !== "email"}
+                        type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
                         inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
                         maxLength={publicTenantProfileFields[field].maxLength}
-                        autoComplete={field === "fullName" ? "name" : undefined}
+                        autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
                         placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
                         value={values[field] ?? ""}
                         onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
