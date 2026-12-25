@@ -4,6 +4,7 @@ import { createDevOwner } from "@/lib/dev-store";
 import { hashPassword } from "@/lib/password";
 import { createSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
+import { uppercaseBusinessText } from "@/lib/uppercase-business-text";
 
 type RegistrationBody = {
   fullName: string;
@@ -24,7 +25,7 @@ function isRegistrationBody(value: unknown): value is RegistrationBody {
 export async function POST(request: Request) {
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }

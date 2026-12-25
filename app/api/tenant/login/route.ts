@@ -4,6 +4,7 @@ import { prisma } from "@/lib/database";
 import { verifyPassword } from "@/lib/password";
 import { createSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
+import { verifyTenantOwnerContextToken } from "@/lib/tenant-owner-context";
 
 type LoginBody = {
   mobileNumber?: string;
@@ -11,6 +12,7 @@ type LoginBody = {
   method?: "otp" | "password";
   otp?: string;
   password?: string;
+  ownerContextToken?: string;
 };
 
 export async function POST(request: Request) {
@@ -29,7 +31,8 @@ export async function POST(request: Request) {
     ("aadhaarNumber" in body && body.aadhaarNumber !== undefined && typeof body.aadhaarNumber !== "string") ||
     (!("aadhaarNumber" in body) && (!("mobileNumber" in body) || !("method" in body))) ||
     ("otp" in body && body.otp !== undefined && typeof body.otp !== "string") ||
-    ("password" in body && body.password !== undefined && typeof body.password !== "string")
+    ("password" in body && body.password !== undefined && typeof body.password !== "string") ||
+    ("ownerContextToken" in body && body.ownerContextToken !== undefined && typeof body.ownerContextToken !== "string")
   ) {
     return NextResponse.json(
       { error: "Aadhaar or mobile number is required." },
@@ -37,9 +40,42 @@ export async function POST(request: Request) {
     );
   }
   const loginBody = body as LoginBody;
+  let ownerContextOwnerId: string | null = null;
+  if (loginBody.ownerContextToken !== undefined) {
+    ownerContextOwnerId = verifyTenantOwnerContextToken(loginBody.ownerContextToken);
+    if (!ownerContextOwnerId) {
+      return NextResponse.json(
+        { error: "This tenant access link is invalid or has expired. Ask the owner for a new link." },
+        { status: 400 },
+      );
+    }
+    if (!shouldUseDatabase()) {
+      return NextResponse.json(
+        { error: "Tenant access links require database storage." },
+        { status: 503 },
+      );
+    }
+    try {
+      const owner = await prisma.propertyOwner.findUnique({
+        where: { id: ownerContextOwnerId },
+        select: { id: true },
+      });
+      if (!owner) {
+        return NextResponse.json({ error: "The owner account for this link no longer exists." }, { status: 400 });
+      }
+    } catch (error) {
+      console.error("Unable to validate tenant owner context.", error);
+      return NextResponse.json({ error: "Unable to verify this tenant access link." }, { status: 503 });
+    }
+  }
   let mobileNumber: string;
   let tenantId: string | undefined;
-  let tenant: { id: string; mobileNumber?: string | null; passwordHash?: string | null } | null;
+  let tenant: {
+    id: string;
+    mobileNumber?: string | null;
+    passwordHash?: string | null;
+    ownerId?: string | null;
+  } | null;
 
   if (loginBody.aadhaarNumber !== undefined) {
     const aadhaarNumber = loginBody.aadhaarNumber.replace(/\D/g, "");
@@ -49,7 +85,7 @@ export async function POST(request: Request) {
     try {
       const matches = await prisma.tenant.findMany({
         where: { aadhaarNumber },
-        select: { id: true, mobileNumber: true },
+        select: { id: true, mobileNumber: true, ownerId: true },
         take: 2,
       });
       if (!matches.length) {
@@ -97,7 +133,7 @@ export async function POST(request: Request) {
         ? await getDevTenantMobile(mobileNumber)
         : await prisma.tenant.findUnique({
             where: { mobileNumber },
-            select: { id: true, passwordHash: true },
+            select: { id: true, passwordHash: true, ownerId: true },
           });
       if (!tenant) {
         return NextResponse.json(
@@ -118,6 +154,36 @@ export async function POST(request: Request) {
     } catch (error) {
       console.error("Unable to find tenant for mobile login.", error);
       return NextResponse.json({ error: "Unable to verify tenant account." }, { status: 503 });
+    }
+  }
+
+  if (ownerContextOwnerId && tenantId) {
+    try {
+      const linkedToOwner = await prisma.$transaction(async (transaction) => {
+        const currentTenant = await transaction.tenant.findUnique({
+          where: { id: tenantId },
+          select: { ownerId: true },
+        });
+        if (!currentTenant || (currentTenant.ownerId && currentTenant.ownerId !== ownerContextOwnerId)) {
+          return false;
+        }
+        if (!currentTenant.ownerId) {
+          await transaction.tenant.update({
+            where: { id: tenantId },
+            data: { ownerId: ownerContextOwnerId },
+          });
+        }
+        return true;
+      }, { isolationLevel: "Serializable" });
+      if (!linkedToOwner) {
+        return NextResponse.json(
+          { error: "This tenant account is already linked to another property owner. Contact them to resolve it." },
+          { status: 409 },
+        );
+      }
+    } catch (error) {
+      console.error("Unable to link tenant account to owner.", error);
+      return NextResponse.json({ error: "Unable to link your tenant account to this owner." }, { status: 503 });
     }
   }
 

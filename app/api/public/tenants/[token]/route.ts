@@ -1,8 +1,14 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/database";
+import { addAgreementDuration, isValidIsoDate } from "@/lib/agreement-duration";
 import { formatPartyAddress } from "@/lib/party-address";
 import { getPublicTenantData } from "@/lib/public-tenant";
+import {
+  normalizeTenantAadhaarNumber,
+  resolveTenantAadhaarNumber,
+  TenantAadhaarError,
+} from "@/lib/tenant-aadhaar";
 import {
   getMissingPublicTenantProfileFields as getMissingFields,
   publicTenantProfileFields,
@@ -10,6 +16,7 @@ import {
   type PublicTenantProfileField,
 } from "@/lib/public-tenant-profile-fields";
 import { shouldUseDatabase } from "@/lib/storage-mode";
+import { uppercaseBusinessText } from "@/lib/uppercase-business-text";
 
 export const dynamic = "force-dynamic";
 
@@ -81,7 +88,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
 
     let body: unknown;
     try {
-      body = await request.json();
+      body = uppercaseBusinessText(await request.json());
     } catch {
       return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
     }
@@ -90,15 +97,39 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
     }
     const submitted = body as Record<string, unknown>;
     const rawAssetId = submitted.assetId;
+    const rawCheckInDate = submitted.checkInDate;
     if (rawAssetId !== undefined && typeof rawAssetId !== "string") {
       return NextResponse.json({ error: "Select a valid vacant asset." }, { status: 400 });
     }
+    if (rawCheckInDate !== undefined && typeof rawCheckInDate !== "string") {
+      return NextResponse.json({ error: "Choose a valid check-in date." }, { status: 400 });
+    }
     const assetId = typeof rawAssetId === "string" ? rawAssetId.trim() : "";
+    const checkInDate = typeof rawCheckInDate === "string" ? rawCheckInDate.trim() : "";
+    const requiresAssetAssignment = tenant.assets.length === 0;
+    if (requiresAssetAssignment && !assetId) {
+      return NextResponse.json(
+        { error: "Select a vacant asset and check-in date before saving your profile." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     if (assetId.length > 100) {
       return NextResponse.json({ error: "Select a valid vacant asset." }, { status: 400 });
     }
+    if (assetId && !isValidIsoDate(checkInDate)) {
+      return NextResponse.json({ error: "Choose a valid check-in date before assigning an asset." }, { status: 400 });
+    }
+    if (!assetId && checkInDate) {
+      return NextResponse.json({ error: "Select a vacant asset before choosing a check-in date." }, { status: 400 });
+    }
+    const contractEndDate = assetId
+      ? addAgreementDuration(checkInDate, "MONTH", 11) ?? ""
+      : "";
+    if (assetId && !contractEndDate) {
+      return NextResponse.json({ error: "Choose a valid check-in date before assigning an asset." }, { status: 400 });
+    }
     const submittedProfile = Object.fromEntries(
-      Object.entries(submitted).filter(([field]) => field !== "assetId"),
+      Object.entries(submitted).filter(([field]) => field !== "assetId" && field !== "checkInDate"),
     );
     const allowedFields = new Set<PublicTenantProfileField>(publicTenantProfileFieldNames);
     const updates: Partial<Record<Exclude<PublicTenantProfileField, "email">, string>> = {};
@@ -140,16 +171,25 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       if (fieldName === "email") {
         const storedEmail = normalized || null;
         if ((tenant.email ?? null) !== storedEmail) emailUpdate = storedEmail;
-      } else if ((tenant[fieldName] ?? "") !== normalized) {
-        updates[fieldName] = normalized;
+      } else {
+        const existingValue = fieldName === "aadhaarNumber"
+          ? normalizeTenantAadhaarNumber(tenant.aadhaarNumber)
+          : tenant[fieldName] ?? "";
+        if (
+          fieldName === "aadhaarNumber" &&
+          existingValue &&
+          existingValue !== normalized
+        ) {
+          return NextResponse.json(
+            { error: "Aadhaar number cannot be changed after it is saved. Contact the property owner to correct it." },
+            { status: 409, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+        if (existingValue !== normalized) updates[fieldName] = normalized;
       }
     }
 
-    if (assetId && (
-      getMissingFields(tenant).length === 0 ||
-      tenant.ownerId === null ||
-      tenant.assets.length > 0
-    )) {
+    if (assetId && (tenant.ownerId === null || tenant.assets.length > 0)) {
       return NextResponse.json(
         { error: "An asset cannot be selected for this tenant profile. Contact the property owner for an assignment." },
         { status: 409, headers: { "Cache-Control": "no-store" } },
@@ -176,6 +216,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
 
     if (assetId) {
       await prisma.$transaction(async (transaction) => {
+        const assetOwnerId = tenant.ownerId;
+        if (!assetOwnerId) {
+          throw new PublicTenantAssignmentConflictError(
+            "This tenant is not linked to a property owner. Contact the property owner to continue.",
+          );
+        }
         const currentTenant = await transaction.tenant.findUnique({
           where: { id: tenant.id },
           select: { ownerId: true, assets: { select: { assetId: true } } },
@@ -194,7 +240,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
         const vacantAsset = await transaction.asset.findFirst({
           where: {
             id: assetId,
-            building: { ownerId: tenant.ownerId },
+            building: {
+              OR: [
+                { ownerId: assetOwnerId },
+                { company: { ownerId: assetOwnerId } },
+              ],
+            },
             tenants: { none: {} },
             agreements: {
               none: {
@@ -203,11 +254,43 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
               },
             },
           },
-          select: { id: true },
+          select: { id: true, monthlyRent: true, securityDeposit: true },
         });
         if (!vacantAsset) {
           throw new PublicTenantAssignmentConflictError(
             "That asset is no longer vacant. Refresh the page and choose another asset.",
+          );
+        }
+        const startsAt = new Date(`${checkInDate}T00:00:00.000Z`);
+        const endsAt = new Date(`${contractEndDate}T00:00:00.000Z`);
+        const agreementYear = Number(checkInDate.slice(0, 4));
+        const existingAgreement = await transaction.rentalAgreement.findFirst({
+          where: {
+            assetId: vacantAsset.id,
+            tenantId: tenant.id,
+            agreementYear,
+            status: { not: "CANCELLED" },
+            mergedIntoAgreementId: null,
+          },
+          select: { id: true },
+        });
+        if (existingAgreement) {
+          throw new PublicTenantAssignmentConflictError(
+            "An agreement already exists for this tenant, asset, and year.",
+          );
+        }
+        const overlappingAgreement = await transaction.rentalAgreement.findFirst({
+          where: {
+            assetId: vacantAsset.id,
+            status: "ACTIVE",
+            startDate: { lte: endsAt },
+            endDate: { gte: startsAt },
+          },
+          select: { id: true },
+        });
+        if (overlappingAgreement) {
+          throw new PublicTenantAssignmentConflictError(
+            "This asset already has an agreement for those dates.",
           );
         }
         await transaction.assetTenant.create({
@@ -225,11 +308,45 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
           }
           throw error;
         });
+        await transaction.rentalAgreement.create({
+          data: {
+            agreementNumber: `RS-${agreementYear}-${randomUUID().slice(0, 8).toUpperCase()}`,
+            assetId: vacantAsset.id,
+            tenantId: tenant.id,
+            agreementYear,
+            startDate: startsAt,
+            endDate: endsAt,
+            monthlyRent: vacantAsset.monthlyRent,
+            securityDeposit: vacantAsset.securityDeposit,
+            terms: "",
+            importantTerms: "",
+            status: "ACTIVE",
+          },
+        }).catch((error: unknown) => {
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "P2002"
+          ) {
+            throw new PublicTenantAssignmentConflictError(
+              "An agreement was just created for this tenant and asset. Refresh the page before trying again.",
+            );
+          }
+          throw error;
+        });
         if (Object.keys(updates).length || emailUpdate !== undefined) {
+          const aadhaarNumber = await resolveTenantAadhaarNumber(
+            transaction,
+            updates.aadhaarNumber,
+            tenant.aadhaarNumber,
+            tenant.id,
+          );
           await transaction.tenant.update({
             where: { id: tenant.id },
             data: {
               ...updates,
+              ...(updates.aadhaarNumber !== undefined ? { aadhaarNumber } : {}),
               ...(emailUpdate !== undefined ? { email: emailUpdate } : {}),
               fullAddress: formatPartyAddress(address),
             },
@@ -237,14 +354,23 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
         }
       }, { isolationLevel: "Serializable" });
     } else if (Object.keys(updates).length || emailUpdate !== undefined) {
-      await prisma.tenant.update({
-        where: { id: tenant.id },
-        data: {
-          ...updates,
-          ...(emailUpdate !== undefined ? { email: emailUpdate } : {}),
-          fullAddress: formatPartyAddress(address),
-        },
-      });
+      await prisma.$transaction(async (transaction) => {
+        const aadhaarNumber = await resolveTenantAadhaarNumber(
+          transaction,
+          updates.aadhaarNumber,
+          tenant.aadhaarNumber,
+          tenant.id,
+        );
+        await transaction.tenant.update({
+          where: { id: tenant.id },
+          data: {
+            ...updates,
+            ...(updates.aadhaarNumber !== undefined ? { aadhaarNumber } : {}),
+            ...(emailUpdate !== undefined ? { email: emailUpdate } : {}),
+            fullAddress: formatPartyAddress(address),
+          },
+        });
+      }, { isolationLevel: "Serializable" });
     }
 
     const data = await getPublicTenantData(token);
@@ -253,6 +379,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
     }
     return NextResponse.json(data, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof TenantAadhaarError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     if (error instanceof PublicTenantAssignmentConflictError) {
       return NextResponse.json(
         { error: error.message },

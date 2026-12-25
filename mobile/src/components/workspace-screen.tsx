@@ -1324,7 +1324,7 @@ function CreateTermHeadingSheet({
               onChangeText={setName}
               maxLength={120}
               placeholder="e.g. Apartment terms, Room rules"
-              autoCapitalize="sentences"
+              autoCapitalize="characters"
             />
             <Text style={styles.ownerHint}>You can add numbered terms to this heading after creating it.</Text>
             {error ? <Notice message={error} /> : null}
@@ -2837,7 +2837,7 @@ function ProfilePanel({
 
   return (
     <Panel>
-      <Field label="Owner full name" value={fullName} onChangeText={setFullName} autoCapitalize="words" maxLength={120} />
+      <Field label="Owner full name" value={fullName} onChangeText={setFullName} autoCapitalize="characters" maxLength={120} />
       <Field label="Mobile number" value={profile?.mobileNumber ?? session.mobileNumber} editable={false} />
       <Field
         label="Aadhaar number"
@@ -2846,7 +2846,7 @@ function ProfilePanel({
         keyboardType="number-pad"
         maxLength={12}
       />
-      <Field label="Father / guardian name" value={fatherName} onChangeText={setFatherName} autoCapitalize="words" maxLength={120} />
+      <Field label="Father / guardian name" value={fatherName} onChangeText={setFatherName} autoCapitalize="characters" maxLength={120} />
       <Field label="Address line 1" value={addressLine1} onChangeText={setAddressLine1} maxLength={180} />
       <Field label="Address line 2" value={addressLine2} onChangeText={setAddressLine2} maxLength={120} />
       <Field label="District" value={district} onChangeText={setDistrict} maxLength={100} />
@@ -3207,7 +3207,7 @@ function CreateSheet({
                     {contactBusy ? "Opening contacts…" : "Choose from contacts"}
                   </Text>
                 </Pressable> : null}
-                <Field label="Tenant name" value={fields.fullName ?? ""} onChangeText={(value) => set("fullName", value)} autoCapitalize="words" />
+                <Field label="Tenant name" value={fields.fullName ?? ""} onChangeText={(value) => set("fullName", value)} autoCapitalize="characters" />
                 {contactPhones.length > 1 ? (
                   <SelectField
                     label="Saved phone numbers"

@@ -12,6 +12,8 @@ import {
 import { getOwnerSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
 import { formatPartyAddress, PARTY_ADDRESS_LIMITS } from "@/lib/party-address";
+import { resolveTenantAadhaarNumber, TenantAadhaarError } from "@/lib/tenant-aadhaar";
+import { uppercaseBusinessText } from "@/lib/uppercase-business-text";
 
 class AgreementDetailsError extends Error {
   constructor(message: string, readonly status: number) {
@@ -182,7 +184,7 @@ export async function PATCH(
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
@@ -208,6 +210,15 @@ export async function PATCH(
     } catch (error) {
       if (error instanceof DevAgreementConflictError) {
         return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      if (error instanceof TenantAadhaarError) {
+        return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      if (error && typeof error === "object" && "code" in error && error.code === "P2034") {
+        return NextResponse.json(
+          { error: "Tenant details changed while saving. Refresh the page and try again." },
+          { status: 409 },
+        );
       }
       console.error("Unable to save local agreement details.", error);
       return NextResponse.json({ error: "Unable to save agreement details." }, { status: 503 });
@@ -262,6 +273,9 @@ export async function PATCH(
         if (!owner || owner.id !== propertyOwnerId) {
           throw new AgreementDetailsError("This agreement is not assigned to your owner account.", 404);
         }
+        if (!current.tenantId) {
+          throw new AgreementDetailsError("This agreement no longer has a tenant record.", 404);
+        }
         const [ownerDetails, tenantDetails, buildingDetails, assetDetails] = await Promise.all([
           transaction.propertyOwner.findUnique({
             where: { id: owner.id },
@@ -297,6 +311,12 @@ export async function PATCH(
         if (duplicateTenantMobile) {
           throw new AgreementDetailsError("This tenant mobile number is already registered.", 409);
         }
+        const tenantAadhaarNumber = await resolveTenantAadhaarNumber(
+          transaction,
+          input.tenantAadhaarNumber,
+          tenantDetails.aadhaarNumber,
+          current.tenantId,
+        );
 
         if (!isAgreementDurationUnit(current.asset.agreementDurationUnit)) {
           throw new AgreementDetailsError(
@@ -406,7 +426,7 @@ export async function PATCH(
             state: input.tenantState,
             city: input.tenantCity,
             postalCode: input.tenantPostalCode,
-            aadhaarNumber: input.tenantAadhaarNumber,
+            aadhaarNumber: tenantAadhaarNumber,
           },
         });
         await transaction.building.update({
@@ -454,6 +474,9 @@ export async function PATCH(
     );
     return NextResponse.json({ agreement });
   } catch (error) {
+    if (error instanceof TenantAadhaarError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     if (error instanceof AgreementDetailsError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

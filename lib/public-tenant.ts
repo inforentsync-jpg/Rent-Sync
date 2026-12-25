@@ -50,8 +50,10 @@ export async function getPublicTenantData(token: string) {
       agreements: {
         where: {
           mergedIntoAgreementId: null,
-          status: "ACTIVE",
-          endDate: { gte: today },
+          OR: [
+            { status: "EXPIRED" },
+            { status: "ACTIVE", endDate: { gte: today } },
+          ],
         },
         orderBy: { startDate: "desc" },
         select: {
@@ -101,8 +103,10 @@ export async function getPublicTenantData(token: string) {
 
   if (!tenant) return null;
   const missingProfileFields = getMissingPublicTenantProfileFields(tenant);
-  const profileComplete = missingProfileFields.length === 0;
-  const canAssignAsset = !profileComplete && tenant.ownerId !== null && tenant.assets.length === 0;
+  const requiresAssetAssignment = tenant.assets.length === 0;
+  const propertyOwnerId = tenant.ownerId;
+  const canAssignAsset = propertyOwnerId !== null && tenant.assets.length === 0;
+  const profileComplete = missingProfileFields.length === 0 && !requiresAssetAssignment;
   const assignedAssets = !profileComplete
     ? tenant.assets.map(({ asset }) => ({
         id: asset.id,
@@ -111,10 +115,15 @@ export async function getPublicTenantData(token: string) {
         buildingName: asset.building.name,
       }))
     : [];
-  const vacantAssets = canAssignAsset
+  const vacantAssets = canAssignAsset && propertyOwnerId !== null
     ? await prisma.asset.findMany({
         where: {
-          building: { ownerId: tenant.ownerId },
+          building: {
+            OR: [
+              { ownerId: propertyOwnerId },
+              { company: { ownerId: propertyOwnerId } },
+            ],
+          },
           tenants: { none: {} },
           agreements: {
             none: {
@@ -128,6 +137,8 @@ export async function getPublicTenantData(token: string) {
           id: true,
           name: true,
           unitNumber: true,
+          monthlyRent: true,
+          securityDeposit: true,
           building: { select: { name: true } },
         },
       })
@@ -135,6 +146,7 @@ export async function getPublicTenantData(token: string) {
   return {
     profileComplete,
     missingProfileFields,
+    requiresAssetAssignment,
     canAssignAsset,
     assignedAssets,
     vacantAssets: vacantAssets.map(({ building, ...asset }) => ({

@@ -72,6 +72,7 @@ export async function getPublicTenantAgreementDownloadData(token: string, id: st
   if (!agreement) return null;
 
   const { asset, tenant: agreementTenant } = agreement;
+  if (!agreementTenant) return null;
   const building = asset.building;
   const assets = [...new Map(
     [asset, ...agreement.mergedMembers.map((member) => member.asset)]

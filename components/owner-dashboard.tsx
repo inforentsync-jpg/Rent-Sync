@@ -11,7 +11,7 @@ import {
   FileDown,
   FileText,
   Home,
-  Menu,
+  Link2,
   Plus,
   UserRound,
   Users,
@@ -265,14 +265,12 @@ export default function OwnerDashboard() {
   const [form, setForm] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
-  const [mobileMenu, setMobileMenu] = useState(false);
   const [companySection, setCompanySection] = useState<"owner" | "company">("company");
   const [ownerDetails, setOwnerDetails] = useState<Record<string, string>>({});
   const [ownerDetailsLoading, setOwnerDetailsLoading] = useState(false);
   const [ownerDetailsSaving, setOwnerDetailsSaving] = useState(false);
   const [ownerDetailsError, setOwnerDetailsError] = useState("");
   const [ownerDetailsMessage, setOwnerDetailsMessage] = useState("");
-  const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [recordEditMode, setRecordEditMode] = useState(false);
   const [assetEditForm, setAssetEditForm] = useState<Record<string, string>>({});
   const [assetEditError, setAssetEditError] = useState("");
@@ -297,6 +295,10 @@ export default function OwnerDashboard() {
   const [tenantShareError, setTenantShareError] = useState<{ tenantId: string; message: string } | null>(null);
   const [tenantShareBusy, setTenantShareBusy] = useState(false);
   const [tenantShareCopiedFor, setTenantShareCopiedFor] = useState<string | null>(null);
+  const [tenantAccessLink, setTenantAccessLink] = useState("");
+  const [tenantAccessLinkBusy, setTenantAccessLinkBusy] = useState(false);
+  const [tenantAccessLinkError, setTenantAccessLinkError] = useState("");
+  const [tenantAccessLinkCopied, setTenantAccessLinkCopied] = useState(false);
   const [tenantResetBusy, setTenantResetBusy] = useState(false);
   const [tenantResetError, setTenantResetError] = useState<{ tenantId: string; message: string } | null>(null);
   const [tenantAssetAssignmentOpen, setTenantAssetAssignmentOpen] = useState(false);
@@ -437,6 +439,45 @@ export default function OwnerDashboard() {
     }
   }
 
+  async function createTenantAccessLink() {
+    setTenantAccessLinkBusy(true);
+    setTenantAccessLinkError("");
+    setTenantAccessLink("");
+    setTenantAccessLinkCopied(false);
+    try {
+      const response = await fetch("/api/owner/tenant-access-link", { method: "POST" });
+      const payload = await response.json();
+      if (!response.ok || typeof payload.token !== "string") {
+        throw new Error(payload.error || "Unable to create a tenant login link.");
+      }
+      const url = `${window.location.origin}/tenant/login?ownerContext=${encodeURIComponent(payload.token)}`;
+      setTenantAccessLink(url);
+      try {
+        await navigator.clipboard.writeText(url);
+        setTenantAccessLinkCopied(true);
+      } catch {
+        setTenantAccessLinkError("The link is ready below. Select and copy it to share.");
+      }
+    } catch (cause) {
+      setTenantAccessLinkError(
+        cause instanceof Error ? cause.message : "Unable to create a tenant login link.",
+      );
+    } finally {
+      setTenantAccessLinkBusy(false);
+    }
+  }
+
+  async function copyTenantAccessLink() {
+    if (!tenantAccessLink) return;
+    try {
+      await navigator.clipboard.writeText(tenantAccessLink);
+      setTenantAccessLinkCopied(true);
+      setTenantAccessLinkError("");
+    } catch {
+      setTenantAccessLinkError("Unable to copy the link. Select and copy it from the field.");
+    }
+  }
+
   async function revokeTenantShareLink(tenantId: string) {
     setTenantShareBusy(true);
     setTenantShareError(null);
@@ -525,7 +566,6 @@ export default function OwnerDashboard() {
           ? String(payload.agreement.agreementYear)
           : tenantAssetAssignmentStartDate.slice(0, 4),
       );
-      setMobileMenu(false);
     } catch (cause) {
       setTenantAssetAssignmentError(
         cause instanceof Error ? cause.message : "Unable to assign this asset.",
@@ -696,7 +736,7 @@ export default function OwnerDashboard() {
       actionLabel: "Add tenant",
       formKind: "tenant" as const,
       empty: "No tenants yet.",
-      columns: ["Tenant", "Phone", "Assigned assets", "Total advance", "Agreements"],
+      columns: ["Tenant", "Phone", "Aadhaar number", "Assigned assets", "Total advance", "Agreements"],
       rows: portfolio.tenants.map((tenant) => {
         const activeTenantAgreements = portfolio.agreements.filter(
           (agreement) =>
@@ -725,6 +765,7 @@ export default function OwnerDashboard() {
           cells: [
             { value: tenant.fullName, className: "font-semibold text-[#203328]" },
             { value: tenant.mobileNumber ? `+${tenant.mobileNumber}` : "Phone not provided" },
+            { value: tenant.aadhaarNumber || "—" },
             { value: String(portfolio.assets.filter((asset) => tenant.assetIds.includes(asset.id)).length) },
             { value: `₹${totalAdvance.toLocaleString("en-IN")}`, className: "font-semibold text-[#234b34]" },
             { value: String(portfolio.agreements.filter((agreement) => agreement.tenantId === tenant.id).length) },
@@ -1115,7 +1156,7 @@ export default function OwnerDashboard() {
       portfolio.agreements.find((record) => record.id === recordId)?.agreementNumber ??
       "this record";
     const deleteGuidance: Partial<Record<ModuleKey, string>> = {
-      tenants: "Tenants with agreements cannot be deleted.",
+      tenants: "Related agreements will be marked EXPIRED and retained.",
       assets: "Units with agreements or assigned tenants cannot be deleted.",
       buildings: "Delete this property’s units first.",
       companies: "Move or delete this company’s properties first.",
@@ -1163,7 +1204,7 @@ export default function OwnerDashboard() {
       tenants: "tenant",
     };
     const deleteGuidance: Partial<Record<ModuleKey, string>> = {
-      tenants: "Tenants with agreements stay in place.",
+      tenants: "Selected tenants will be deleted. Their agreements will be marked EXPIRED and retained.",
       assets: "Units with agreements or assigned tenants cannot be deleted.",
       buildings: "Properties with units cannot be deleted.",
       companies: "Companies with properties cannot be deleted.",
@@ -1327,58 +1368,92 @@ export default function OwnerDashboard() {
 
   return (
     <div className="min-h-screen bg-[#f4f6f3] text-[#16251d]">
-      <aside className={`fixed inset-y-0 left-0 z-30 flex w-[258px] flex-col bg-[#123d2c] text-white transition-all duration-200 lg:translate-x-0 ${sidebarExpanded ? "lg:w-[258px]" : "lg:w-[72px]"} ${mobileMenu ? "translate-x-0" : "-translate-x-full"}`}>
-        <div className={`flex h-[76px] items-center border-b border-white/10 ${sidebarExpanded ? "justify-between px-6" : "justify-center px-3"}`}>
-          <a href="/owner/dashboard" className="flex items-center gap-3" aria-label="Rent Sync dashboard">
-            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e5f0e7] text-[#176b4b]"><Building2 size={19} /></span>
-            {sidebarExpanded ? <span className="text-[18px] font-bold tracking-[-0.06em]">rent<span className="text-[#9bd0ad]">sync</span></span> : null}
-          </a>
-          {sidebarExpanded ? <button type="button" aria-label="Collapse menu" onClick={() => setSidebarExpanded(false)} className="hidden lg:grid size-8 place-items-center rounded-lg text-white/70 hover:bg-white/10"><X size={18} /></button> : null}
-          <button type="button" aria-label="Close menu" onClick={() => { setMobileMenu(false); setSidebarExpanded(false); }} className="lg:hidden"><X size={18} /></button>
-        </div>
-        <nav className={`mt-6 flex-1 ${sidebarExpanded ? "px-4" : "px-3"}`} >
-          {[
-            { key: "companies", label: "Companies", icon: Building2 },
-            { key: "buildings", label: "Buildings", icon: Home },
-            { key: "assets", label: "Assets", icon: FileText },
-            { key: "tenants", label: "Tenants", icon: Users },
-            { key: "agreements", label: "Agreements", icon: FileText },
-            { key: "terms", label: "Terms", icon: BookOpenText },
-          ].map(({ key, label, icon: Icon }) => (
+      <header className="sticky top-0 z-20 border-b border-[#e6ebe6] bg-white/95 backdrop-blur-md">
+        <div className="flex min-h-[64px] items-center justify-between gap-3 px-4 sm:px-5 lg:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link href="/owner/dashboard" className="flex shrink-0 items-center gap-2" aria-label="Rent Sync dashboard">
+              <span className="grid size-9 place-items-center rounded-xl bg-[#e5f0e7] text-[#176b4b]"><Building2 size={19} /></span>
+              <span className="text-[16px] font-bold tracking-[-0.06em] text-[#123d2c]">rent<span className="text-[#4f9a68]">sync</span></span>
+            </Link>
+            <span className="hidden h-7 w-px bg-[#e6ebe6] sm:block" />
+            <h1 className="truncate text-[15px] font-semibold tracking-[-0.03em] text-[#1b2c22] sm:text-[16px]">Your property portfolio</h1>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             <button
-              key={key}
               type="button"
-              onClick={() => handleSelectModule(key as ModuleKey)}
-              title={label}
-              aria-label={label}
-              className={`mt-2 flex w-full items-center rounded-xl py-3 text-[12px] font-medium transition ${sidebarExpanded ? "gap-3 px-3 text-left" : "justify-center px-0 text-center"} ${selectedModule === key ? "bg-[#e9f3eb] text-[#154b34]" : "text-white/70 hover:bg-white/[0.07] hover:text-white"}`}
+              onClick={() => void createTenantAccessLink()}
+              disabled={tenantAccessLinkBusy}
+              className="flex h-9 items-center gap-2 rounded-lg border border-[#d6e7dc] bg-[#f4faf6] px-2.5 text-[11px] font-medium text-[#315b41] transition hover:bg-[#eaf4ed] disabled:opacity-60 sm:px-3"
             >
-              <Icon size={16} /> {sidebarExpanded ? label : null}
+              <Link2 size={15} />
+              <span className="hidden sm:inline">{tenantAccessLinkBusy ? "Creating link..." : "Tenant login link"}</span>
+              <span className="sm:hidden">Tenant link</span>
             </button>
-          ))}
-        </nav>
-        <div className="border-t border-white/10 p-4">
-          <a href="/owner/profile" onClick={() => setMobileMenu(false)} title="Profile" aria-label="Profile" className={`mb-2 flex w-full items-center rounded-xl py-2.5 text-[11px] text-white/65 transition hover:bg-white/[0.07] hover:text-white ${sidebarExpanded ? "gap-3 px-3" : "justify-center px-0"}`}><UserRound size={15} /> {sidebarExpanded ? "Profile" : null}</a>
+            <a href="/owner/profile" className="flex h-9 items-center gap-2 rounded-lg border border-[#e4eae5] bg-white px-2.5 text-[11px] font-medium text-[#315b41] transition hover:bg-[#f1f6f2] sm:px-3"><UserRound size={15} /><span className="hidden sm:inline">Profile</span></a>
+          </div>
         </div>
-      </aside>
-
-      {mobileMenu ? <button type="button" aria-label="Close sidebar" onClick={() => { setMobileMenu(false); setSidebarExpanded(false); }} className="fixed inset-0 z-20 bg-black/30 lg:hidden" /> : null}
-
-      <div className={`min-h-screen transition-[padding] duration-200 ${sidebarExpanded ? "lg:pl-[258px]" : "lg:pl-[72px]"}`}>
-        <header className="sticky top-0 z-10 flex h-[64px] items-center justify-between border-b border-[#e6ebe6] bg-white/90 px-4 backdrop-blur-md sm:px-5 lg:px-6">
-          <div className="flex items-center gap-3">
-            <button type="button" aria-label={sidebarExpanded ? "Collapse sidebar" : "Expand sidebar"} onClick={() => {
-              if (window.matchMedia("(min-width: 1024px)").matches) setSidebarExpanded((current) => !current);
-              else { setSidebarExpanded(true); setMobileMenu(true); }
-            }} className="grid size-9 place-items-center rounded-lg border border-[#e4eae5] text-[#53675a]"><Menu size={17} /></button>
-            <h1 className="text-[16px] font-semibold tracking-[-0.03em] text-[#1b2c22]">Your property portfolio</h1>
+        <nav aria-label="Portfolio modules" className="overflow-x-auto border-t border-[#edf0ed] px-3 sm:px-5 lg:px-6">
+          <div className="flex min-w-max items-center gap-1 py-2">
+            {[
+              { key: "companies", label: "Companies", icon: Building2 },
+              { key: "buildings", label: "Buildings", icon: Home },
+              { key: "assets", label: "Assets", icon: FileText },
+              { key: "tenants", label: "Tenants", icon: Users },
+              { key: "agreements", label: "Agreements", icon: FileText },
+              { key: "terms", label: "Terms", icon: BookOpenText },
+            ].map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => handleSelectModule(key as ModuleKey)}
+                aria-current={selectedModule === key ? "page" : undefined}
+                className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-[12px] font-medium transition ${selectedModule === key ? "bg-[#e9f3eb] text-[#154b34]" : "text-[#63736a] hover:bg-[#f1f6f2] hover:text-[#315b41]"}`}
+              >
+                <Icon size={15} />
+                {label}
+              </button>
+            ))}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a href="/owner/profile" className="flex h-9 items-center gap-2 rounded-lg border border-[#e4eae5] bg-white px-3 text-[11px] font-medium text-[#315b41] transition hover:bg-[#f1f6f2]"><UserRound size={15} /><span>Profile</span></a>
-          </div>
-        </header>
+        </nav>
+      </header>
 
-        <main className="w-full px-2 py-3 sm:px-3 sm:py-4 lg:px-4">
+      <main className="w-full px-2 py-3 sm:px-3 sm:py-4 lg:px-4">
+          {tenantAccessLink ? (
+            <div className="mb-4 rounded-xl border border-[#dce9df] bg-white p-3">
+              <p className="mb-2 text-[11px] font-semibold text-[#315b41]">
+                Share this link with the tenant to sign in and select a vacant asset. It expires in 30 days.
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  aria-label="Tenant login link"
+                  readOnly
+                  value={tenantAccessLink}
+                  onFocus={(event) => event.currentTarget.select()}
+                  className="h-10 min-w-0 flex-1 rounded-lg border border-[#dfe8e1] bg-[#fbfcfb] px-3 text-[10px] text-[#53675a] outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void copyTenantAccessLink()}
+                  className="h-10 rounded-lg border border-[#dfe8e1] bg-white px-3 text-[10px] font-semibold text-[#355942]"
+                >
+                  {tenantAccessLinkCopied ? "Copied" : "Copy link"}
+                </button>
+                <a
+                  href={tenantAccessLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-10 items-center justify-center rounded-lg border border-[#dfe8e1] bg-white px-3 text-[10px] font-semibold text-[#355942]"
+                >
+                  Open link
+                </a>
+              </div>
+            </div>
+          ) : null}
+          {tenantAccessLinkError ? (
+            <p role="alert" className="mb-4 rounded-lg bg-[#fff4ed] px-3 py-2 text-[10px] text-[#995634]">
+              {tenantAccessLinkError}
+            </p>
+          ) : null}
           {deleteError ? (
             <p role="alert" className="mb-5 rounded-xl border border-[#f1d9ce] bg-[#fff8f4] px-4 py-3 text-[12px] leading-5 text-[#995634]">
               {deleteError}
@@ -1824,7 +1899,7 @@ export default function OwnerDashboard() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <button type="button" onClick={() => handleOpenAgreement(agreement.id)} className="text-left text-[12px] font-semibold text-[#203328] hover:text-[#176b4b] hover:underline">{agreement.agreementNumber}</button>
                                   {agreement.mergedAssetIds?.length ? <span className="rounded-full bg-[#eef4ff] px-2 py-1 text-[9px] font-semibold text-[#37557a]">Merged · {agreementAssets.length} units</span> : null}
-                                  <AgreementStatusBadge status={agreement.status === "DRAFT" ? "Draft" : agreement.status === "CANCELLED" ? "Cancelled" : getAgreementStatus(agreement.endDate)} />
+                                  <AgreementStatusBadge status={agreement.status === "DRAFT" ? "Draft" : agreement.status === "CANCELLED" ? "Cancelled" : agreement.status === "EXPIRED" ? "Expired" : getAgreementStatus(agreement.endDate)} />
                                 </div>
                                 <p className="mt-1 text-[10px] text-[#849188]">{agreementAssets.length ? agreementAssets.map((entry) => `${entry.name} · Unit ${entry.unitNumber}`).join(", ") : asset ? `${asset.name} · Unit ${asset.unitNumber}` : "Asset not found"}</p>
                               </div>
@@ -1977,7 +2052,7 @@ export default function OwnerDashboard() {
                     </div>
                     <TextField label="Mobile number (optional)" name="mobileNumber" value={recordEditForm.mobileNumber ?? ""} placeholder="Mobile number" type="tel" required={false} setForm={setRecordEditForm} />
                     <div className="grid grid-cols-2 gap-3">
-                      <TextField label="Aadhaar number (optional)" name="aadhaarNumber" value={recordEditForm.aadhaarNumber ?? ""} placeholder="Aadhaar number" required={false} setForm={setRecordEditForm} />
+                      <TextField label={selectedTenant?.aadhaarNumber ? "Aadhaar number (locked)" : "Aadhaar number (optional)"} name="aadhaarNumber" value={recordEditForm.aadhaarNumber ?? ""} placeholder="Aadhaar number" required={false} setForm={setRecordEditForm} disabled={Boolean(selectedTenant?.aadhaarNumber)} />
                       <TextField label="Father's name (optional)" name="fatherName" value={recordEditForm.fatherName ?? ""} placeholder="Father's name" required={false} setForm={setRecordEditForm} />
                     </div>
                     <TextField label="Email address (optional)" name="email" value={recordEditForm.email ?? ""} placeholder="name@example.com" type="email" required={false} setForm={setRecordEditForm} />
@@ -2334,8 +2409,7 @@ export default function OwnerDashboard() {
               )}
             </div>
           )}
-        </main>
-      </div>
+      </main>
 
       {formKind && (
         <div className="fixed inset-0 z-40 grid place-items-center overflow-y-auto bg-[#10281c]/45 p-4 backdrop-blur-[2px]">
@@ -3024,8 +3098,8 @@ function RecordDetailHeader({
   );
 }
 
-function TextField({ label, name, value, placeholder, setForm, type = "text", required = true }: { label: string; name: string; value: string; placeholder: string; setForm: React.Dispatch<React.SetStateAction<Record<string, string>>>; type?: string; required?: boolean }) {
-  return <label className="mt-3 block text-[10px] font-semibold text-[#465a4c]">{label}<input required={required} name={name} type={type} min={type === "number" ? 0 : undefined} value={value} onChange={(event) => setForm((current) => ({ ...current, [name]: event.target.value }))} placeholder={placeholder} className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none placeholder:text-[#a8b1aa] focus:border-[#8cbd9b]" /></label>;
+function TextField({ label, name, value, placeholder, setForm, type = "text", required = true, disabled = false }: { label: string; name: string; value: string; placeholder: string; setForm: React.Dispatch<React.SetStateAction<Record<string, string>>>; type?: string; required?: boolean; disabled?: boolean }) {
+  return <label className="mt-3 block text-[10px] font-semibold text-[#465a4c]">{label}<input required={required} disabled={disabled} name={name} type={type} min={type === "number" ? 0 : undefined} value={value} onChange={(event) => setForm((current) => ({ ...current, [name]: event.target.value }))} placeholder={placeholder} className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none placeholder:text-[#a8b1aa] focus:border-[#8cbd9b] disabled:cursor-not-allowed disabled:bg-[#f2f5f2] disabled:text-[#78857d]" /></label>;
 }
 
 function SelectField({ label, name, value, options, setForm, required = true }: { label: string; name: string; value: string; options: string[][]; setForm: React.Dispatch<React.SetStateAction<Record<string, string>>>; required?: boolean }) {

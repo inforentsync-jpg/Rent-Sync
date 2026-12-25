@@ -64,6 +64,8 @@ export function Field({
   style,
   labelStyle,
   inputStyle,
+  autoCapitalize,
+  secureTextEntry,
   ...props
 }: TextInputProps & {
   label: string;
@@ -77,7 +79,9 @@ export function Field({
       <TextInput
         placeholderTextColor={colors.muted}
         selectionColor={colors.leaf}
-        style={[styles.input, inputStyle]}
+        autoCapitalize={autoCapitalize ?? (secureTextEntry ? "none" : "characters")}
+        secureTextEntry={secureTextEntry}
+        style={[styles.input, !secureTextEntry && styles.inputUppercase, inputStyle]}
         {...props}
       />
     </View>
@@ -218,6 +222,7 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontSize: 14,
   },
+  inputUppercase: { textTransform: "uppercase" },
   button: {
     minHeight: 48,
     paddingHorizontal: 16,

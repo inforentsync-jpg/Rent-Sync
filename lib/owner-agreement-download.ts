@@ -90,6 +90,9 @@ export async function getOwnerAgreementPdfData(mobileNumber: string, id: string)
         ? record.building
         : null;
   const tenant = "tenant" in agreement ? agreement.tenant : record.tenant;
+  if (!tenant) {
+    throw new AgreementDownloadError("Tenant details are no longer available for this agreement.", 404);
+  }
   const mergedMembers = "agreement" in record
     ? record.mergedMembers
     : "mergedMembers" in record

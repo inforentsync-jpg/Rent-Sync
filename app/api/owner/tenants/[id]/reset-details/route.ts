@@ -52,7 +52,6 @@ export async function POST(_request: Request, { params }: RouteContext) {
         state: null,
         city: null,
         postalCode: null,
-        aadhaarNumber: null,
         fatherName: null,
         email: null,
         photoDataUrl: null,

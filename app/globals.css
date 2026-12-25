@@ -32,6 +32,12 @@ textarea {
   font: inherit;
 }
 
+input:not([type="password"]):not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]),
+select,
+textarea {
+  text-transform: uppercase;
+}
+
 button:not(:disabled),
 a {
   cursor: pointer;

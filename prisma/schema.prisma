@@ -148,7 +148,7 @@ model RentalAgreement {
   id                                       String            @id @default(cuid())
   agreementNumber                          String            @unique @db.VarChar(40)
   assetId                                  String
-  tenantId                                 String
+  tenantId                                 String?
   agreementYear                            Int
   startDate                                DateTime          @db.Date
   endDate                                  DateTime          @db.Date
@@ -172,7 +172,7 @@ model RentalAgreement {
   mergedOriginalMandatoryDetailsApprovedAt DateTime?         @db.Timestamptz(6)
   createdAt                                DateTime          @default(now())
   asset                                    Asset             @relation(fields: [assetId], references: [id], onDelete: Restrict)
-  tenant                                   Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenant                                   Tenant?           @relation(fields: [tenantId], references: [id], onDelete: SetNull)
   mergedInto                               RentalAgreement?  @relation("AgreementMerge", fields: [mergedIntoAgreementId], references: [id], onDelete: SetNull)
   mergedMembers                            RentalAgreement[] @relation("AgreementMerge")
 

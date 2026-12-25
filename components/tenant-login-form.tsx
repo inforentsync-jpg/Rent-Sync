@@ -3,7 +3,11 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-export default function TenantLoginForm() {
+export default function TenantLoginForm({
+  ownerContextToken,
+}: {
+  ownerContextToken?: string;
+}) {
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [aadhaar, setAadhaar] = useState("");
@@ -25,7 +29,7 @@ export default function TenantLoginForm() {
       const response = await fetch("/api/tenant/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aadhaarNumber }),
+        body: JSON.stringify({ aadhaarNumber, ownerContextToken }),
       });
       const payload = await response.json();
       if (response.status === 404) {
@@ -67,6 +71,7 @@ export default function TenantLoginForm() {
           fullName,
           mobileNumber: `91${mobileNumber}`,
           aadhaarNumber,
+          ownerContextToken,
         }),
       });
       const payload = await response.json();

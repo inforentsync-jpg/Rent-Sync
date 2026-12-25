@@ -8,6 +8,7 @@ import { prisma } from "@/lib/database";
 import { hasValidElevenMonthTerm } from "@/lib/rental-agreement";
 import { getTenantSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
+import { uppercaseBusinessText } from "@/lib/uppercase-business-text";
 
 type AgreementInput = {
   assetId: string;
@@ -131,7 +132,7 @@ export async function POST(request: Request) {
   }
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }

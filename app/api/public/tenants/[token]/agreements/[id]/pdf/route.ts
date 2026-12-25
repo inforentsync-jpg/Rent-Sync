@@ -98,6 +98,12 @@ export async function GET(
       return NextResponse.json({ error: "Agreement not found on this shared tenant page." }, { status: 404 });
     }
     const { asset, tenant: agreementTenant } = agreement;
+    if (!agreementTenant) {
+      return NextResponse.json(
+        { error: "This agreement no longer has tenant details." },
+        { status: 404 },
+      );
+    }
     const building = asset.building;
     const mergedAssets = [...new Map(
       [asset, ...agreement.mergedMembers.map((member) => member.asset)]

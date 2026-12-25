@@ -21,6 +21,7 @@ import {
   publicTenantProfileFieldNames,
   type PublicTenantProfileField,
 } from "@/lib/public-tenant-profile-fields";
+import { addAgreementDuration } from "@/lib/agreement-duration";
 
 type PublicAgreement = ReviewableAgreement & {
   propertyName: string;
@@ -30,11 +31,14 @@ type PublicAgreement = ReviewableAgreement & {
 type PublicTenantData = {
   profileComplete: boolean;
   missingProfileFields: PublicTenantProfileField[];
+  requiresAssetAssignment: boolean;
   canAssignAsset: boolean;
   vacantAssets: {
     id: string;
     name: string;
     unitNumber: string;
+    monthlyRent: number;
+    securityDeposit: number;
     buildingName: string;
   }[];
   assignedAssets: {
@@ -124,12 +128,17 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
   const [editingProfile, setEditingProfile] = useState(false);
   const [vacateDialogOpen, setVacateDialogOpen] = useState(false);
   const [vacating, setVacating] = useState(false);
+  const [vacateCompleted, setVacateCompleted] = useState(false);
   const [vacateError, setVacateError] = useState("");
   const activeAgreementYear = selectedAgreementYear ?? agreementYears[0] ?? null;
   const currentAgreements = data.agreements.filter((agreement) => {
-    if (agreement.status === "CANCELLED") return false;
-    return agreement.endDate >= today;
+    return agreement.status === "ACTIVE" && agreement.endDate >= today;
   });
+  const agreementStatus = currentAgreements.length
+    ? "Active"
+    : data.agreements.some((agreement) => agreement.status === "EXPIRED")
+      ? "Expired"
+      : "Active";
 
   async function confirmVacate() {
     setVacating(true);
@@ -145,9 +154,31 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
           : "Unable to vacate these assets right now.";
         throw new Error(message);
       }
-      window.location.reload();
+      setVacateCompleted(true);
+      try {
+        const logoutResponse = await fetch("/api/auth/logout", { method: "POST" });
+        if (!logoutResponse.ok) throw new Error("Logout request failed.");
+      } catch {
+        setVacateError("Assets were vacated, but automatic sign-out failed. Choose Log out now to finish.");
+        return;
+      }
+      window.location.replace("/tenant/login");
     } catch (cause) {
       setVacateError(cause instanceof Error ? cause.message : "Unable to vacate these assets right now.");
+    } finally {
+      setVacating(false);
+    }
+  }
+
+  async function logoutAfterVacate() {
+    setVacating(true);
+    setVacateError("");
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Unable to log out. Please try again.");
+      window.location.replace("/tenant/login");
+    } catch (cause) {
+      setVacateError(cause instanceof Error ? cause.message : "Unable to log out. Please try again.");
     } finally {
       setVacating(false);
     }
@@ -203,9 +234,15 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
 
         <section className="mt-5 overflow-hidden rounded-[30px] bg-gradient-to-br from-[#0e4d3c] via-[#155c45] to-[#0b3127] p-4 text-white shadow-[0_30px_65px_-30px_rgba(11,49,39,0.85)]">
           <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/8 px-2 py-1 text-[9px] font-semibold text-white/80">
-              <span className="size-1.5 rounded-full bg-[#8fe0a1] shadow-[0_0_12px_rgba(143,224,161,0.9)]" />
-              Active
+            <span className={`inline-flex items-center gap-1.5 rounded-full border border-white/15 px-2 py-1 text-[9px] font-semibold ${
+              agreementStatus === "Expired" ? "bg-[#7f1d1d]/40 text-[#ffe0dd]" : "bg-white/8 text-white/80"
+            }`}>
+              <span className={`size-1.5 rounded-full ${
+                agreementStatus === "Expired"
+                  ? "bg-[#fda29b] shadow-[0_0_12px_rgba(253,162,155,0.9)]"
+                  : "bg-[#8fe0a1] shadow-[0_0_12px_rgba(143,224,161,0.9)]"
+              }`} />
+              {agreementStatus}
             </span>
             <span className="text-[9px] font-bold uppercase tracking-[0.18em] text-[#d7f6dd]">Tenant</span>
           </div>
@@ -219,9 +256,10 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
                 type="button"
                 onClick={() => {
                   setVacateError("");
+                  setVacateCompleted(false);
                   setVacateDialogOpen(true);
                 }}
-                className="shrink-0 rounded-xl border border-[#ffd9c2]/45 bg-white/10 px-3 py-2 text-[10px] font-bold text-white transition hover:bg-[#fff4ed] hover:text-[#995634] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="shrink-0 rounded-xl border border-[#d92d20] bg-[#d92d20] px-3 py-2 text-[10px] font-bold text-white transition hover:border-[#b42318] hover:bg-[#b42318] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 Vacate
               </button>
@@ -236,7 +274,7 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
             <InfoTile label="Deposit" value={`₹${totalSecurityDeposit.toLocaleString("en-IN")}`} dark />
           </div>
 
-          {selectedAgreement ? (
+          {selectedAgreement?.status === "ACTIVE" ? (
             <div className="mt-5 grid grid-cols-2 gap-2">
               <a
                 href={`/api/public/tenants/${encodeURIComponent(token)}/agreements/${encodeURIComponent(selectedAgreement.id)}/pdf`}
@@ -359,7 +397,11 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
                     <p className="text-[15px] font-black tracking-[-0.04em] text-[#1d352a]">{agreement.propertyName}</p>
                     <p className="mt-1 text-[10px] text-[#73857d]">{agreement.agreementNumber}</p>
                   </div>
-                  <span className="rounded-full bg-[#edf9f0] px-2 py-1 text-[8px] font-black uppercase tracking-[0.09em] text-[#2a694d]">{agreement.status}</span>
+                  <span className={`rounded-full px-2 py-1 text-[8px] font-black uppercase tracking-[0.09em] ${
+                    agreement.status === "EXPIRED"
+                      ? "bg-[#fff0ee] text-[#a8322a]"
+                      : "bg-[#edf9f0] text-[#2a694d]"
+                  }`}>{agreement.status}</span>
                 </div>
 
                 <div className="mt-3 grid grid-cols-2 gap-2">
@@ -369,24 +411,26 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
                   <InfoTile label="Deposit" value={`₹${Number(agreement.securityDeposit || 0).toLocaleString("en-IN")}`} />
                 </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  <a
-                    href={`/api/public/tenants/${encodeURIComponent(token)}/agreements/${encodeURIComponent(agreement.id)}/pdf`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#dfeae2] bg-white px-2 py-2 text-[9px] font-black text-[#184b39] shadow-sm transition hover:-translate-y-0.5"
-                  >
-                    <FileDown size={12} /> PDF
-                  </a>
-                  <a
-                    href={`/api/public/tenants/${encodeURIComponent(token)}/agreements/${encodeURIComponent(agreement.id)}/word`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#dfeae2] bg-white px-2 py-2 text-[9px] font-black text-[#184b39] shadow-sm transition hover:-translate-y-0.5"
-                  >
-                    <FileDown size={12} /> Word
-                  </a>
-                </div>
+                {agreement.status === "ACTIVE" ? (
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <a
+                      href={`/api/public/tenants/${encodeURIComponent(token)}/agreements/${encodeURIComponent(agreement.id)}/pdf`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#dfeae2] bg-white px-2 py-2 text-[9px] font-black text-[#184b39] shadow-sm transition hover:-translate-y-0.5"
+                    >
+                      <FileDown size={12} /> PDF
+                    </a>
+                    <a
+                      href={`/api/public/tenants/${encodeURIComponent(token)}/agreements/${encodeURIComponent(agreement.id)}/word`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#dfeae2] bg-white px-2 py-2 text-[9px] font-black text-[#184b39] shadow-sm transition hover:-translate-y-0.5"
+                    >
+                      <FileDown size={12} /> Word
+                    </a>
+                  </div>
+                ) : null}
               </div>
             )) : (
               <div className="mt-4 rounded-[22px] border border-dashed border-[#dfeae1] bg-[#f8faf8] p-5 text-center">
@@ -416,10 +460,12 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
             className="w-full max-w-md rounded-2xl border border-white/70 bg-white p-5 shadow-[0_36px_100px_-32px_rgba(0,0,0,0.55)] sm:p-6"
           >
             <h2 id="vacate-assets-title" className="text-[18px] font-bold tracking-[-0.04em] text-[#203328]">
-              Vacate all assigned assets?
+              {vacateCompleted ? "Assets vacated" : "Vacate all assigned assets?"}
             </h2>
             <p className="mt-2 text-[12px] leading-5 text-[#66766c]">
-              This removes all assigned assets from your tenant profile. Your tenant account and rental agreement records will remain unchanged.
+              {vacateCompleted
+                ? "The assigned assets were removed and their active agreements marked expired. Sign out to finish."
+                : "This removes all assigned assets, marks their active agreements expired, and signs you out. Your tenant account will remain."}
             </p>
             {vacateError ? (
               <p role="alert" className="mt-4 rounded-xl border border-[#f0d7ca] bg-[#fff7f2] px-4 py-3 text-[12px] leading-5 text-[#995634]">
@@ -427,21 +473,23 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
               </p>
             ) : null}
             <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              {!vacateCompleted ? (
+                <button
+                  type="button"
+                  disabled={vacating}
+                  onClick={() => setVacateDialogOpen(false)}
+                  className="min-h-10 rounded-xl border border-[#e1e9e2] px-4 text-[11px] font-semibold text-[#54665a] transition hover:bg-[#f7faf7] disabled:opacity-50"
+                >
+                  Keep assets
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={vacating}
-                onClick={() => setVacateDialogOpen(false)}
-                className="min-h-10 rounded-xl border border-[#e1e9e2] px-4 text-[11px] font-semibold text-[#54665a] transition hover:bg-[#f7faf7] disabled:opacity-50"
-              >
-                Keep assets
-              </button>
-              <button
-                type="button"
-                disabled={vacating}
-                onClick={() => void confirmVacate()}
+                onClick={() => void (vacateCompleted ? logoutAfterVacate() : confirmVacate())}
                 className="min-h-10 rounded-xl bg-[#a44732] px-4 text-[11px] font-bold text-white transition hover:bg-[#883a29] disabled:cursor-wait disabled:opacity-60"
               >
-                {vacating ? "Vacating..." : "Confirm Vacate"}
+                {vacating ? (vacateCompleted ? "Signing out..." : "Vacating...") : vacateCompleted ? "Log out now" : "Confirm Vacate"}
               </button>
             </div>
           </section>
@@ -553,16 +601,20 @@ function PublicTenantProfileEditor({
                   {publicTenantProfileFields[field].label}
                   {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
                   {field === "email" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+                  {field === "aadhaarNumber" && data.tenant.aadhaarNumber ? (
+                    <span className="ml-1 font-normal text-[#8b978f]">(locked once saved)</span>
+                  ) : null}
                   <input
                     required={field !== "addressLine2" && field !== "email"}
                     type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
                     inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
+                    disabled={field === "aadhaarNumber" && Boolean(data.tenant.aadhaarNumber)}
                     maxLength={publicTenantProfileFields[field].maxLength}
                     autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
                     placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
                     value={values[field] ?? ""}
                     onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
-                    className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
+                    className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:bg-[#f2f5f2] disabled:text-[#78857d] sm:text-[13px]"
                   />
                 </label>
               </Fragment>
@@ -599,9 +651,15 @@ function PublicTenantProfileCompletion({  token,
   const [showForm, setShowForm] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [selectedAssetId, setSelectedAssetId] = useState("");
+  const [checkInDate, setCheckInDate] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
+  const contractEndDate = checkInDate
+    ? addAgreementDuration(checkInDate, "MONTH", 11)
+    : null;
+  const selectedAsset = data.vacantAssets.find((asset) => asset.id === selectedAssetId);
+  const missingDetailsCount = data.missingProfileFields.length + (data.requiresAssetAssignment ? 1 : 0);
 
   function renderProfileFields(fields: PublicTenantProfileField[]) {
     return fields.map((field) => (
@@ -616,17 +674,21 @@ function PublicTenantProfileCompletion({  token,
           {publicTenantProfileFields[field].label}
           {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
           {field === "email" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+          {field === "aadhaarNumber" && data.tenant.aadhaarNumber ? (
+            <span className="ml-1 font-normal text-[#8b978f]">(locked once saved)</span>
+          ) : null}
           <input
             required={field !== "addressLine2" && field !== "email"}
             type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
             inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
+            disabled={field === "aadhaarNumber" && Boolean(data.tenant.aadhaarNumber)}
             pattern={field === "mobileNumber" ? "[0-9]{10,15}" : field === "aadhaarNumber" ? "[0-9]{12}" : undefined}
             maxLength={publicTenantProfileFields[field].maxLength}
             autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
             placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
             value={values[field] ?? ""}
             onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
-            className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
+            className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:bg-[#f2f5f2] disabled:text-[#78857d] sm:text-[13px]"
           />
         </label>
       </Fragment>
@@ -676,7 +738,7 @@ function PublicTenantProfileCompletion({  token,
           ...Object.fromEntries(
             publicTenantProfileFieldNames.map((field) => [field, values[field] ?? ""]),
           ),
-          ...(selectedAssetId ? { assetId: selectedAssetId } : {}),
+          ...(selectedAssetId ? { assetId: selectedAssetId, checkInDate } : {}),
         }),
       });
       const payload: unknown = await response.json().catch(() => null);
@@ -747,7 +809,7 @@ function PublicTenantProfileCompletion({  token,
             <div>
               <p className="text-[12px] font-bold text-[#24382d] sm:text-[13px]">One last step to access your rental</p>
               <p className="mt-1 text-[11px] leading-[1.55] text-[#748178] sm:text-[12px] sm:leading-5">
-                {data.missingProfileFields.length} required {data.missingProfileFields.length === 1 ? "detail is" : "details are"} still missing. Property and agreement information will appear once your profile is complete.
+                {missingDetailsCount} required {missingDetailsCount === 1 ? "detail is" : "details are"} still missing. Property and agreement information will appear once your profile is complete.
               </p>
             </div>
           </div>
@@ -810,7 +872,11 @@ function PublicTenantProfileCompletion({  token,
             </nav>
             <form ref={formRef} onSubmit={(event) => void submit(event)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 min-[380px]:px-5 sm:px-7 sm:py-6">
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-[#f6faf6] px-3 py-2.5 sm:mb-5 sm:gap-3 sm:px-4 sm:py-3">
-                <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">Complete each section to finish your profile. Use Next to continue.</p>
+                <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">
+                  {currentStep === 2 && data.requiresAssetAssignment
+                    ? "Select an asset and agreement start date to create your agreement."
+                    : "Complete each section to finish your profile. Use Next to continue."}
+                </p>
               </div>
               {currentStep === 0 ? (
                 <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
@@ -822,28 +888,81 @@ function PublicTenantProfileCompletion({  token,
                 </div>
               ) : (
                 <section className="rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
-                  {data.canAssignAsset ? (
-                    <label className="block text-[11px] font-semibold text-[#3d5144]">
-                      Vacant asset lookup (optional)
-                      <select
-                        value={selectedAssetId}
-                        disabled={!data.vacantAssets.length}
-                        onChange={(event) => setSelectedAssetId(event.target.value)}
-                        className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
-                      >
-                        <option value="">
-                          {data.vacantAssets.length ? "Complete profile without assigning an asset" : "No vacant assets available"}
-                        </option>
-                        {data.vacantAssets.map((asset) => (
-                          <option key={asset.id} value={asset.id}>
-                            {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                  {data.requiresAssetAssignment ? (
+                    <>
+                      <label className="block text-[11px] font-semibold text-[#3d5144]">
+                        Vacant asset lookup *
+                        <select
+                          required
+                          value={selectedAssetId}
+                          disabled={!data.canAssignAsset || !data.vacantAssets.length}
+                          onChange={(event) => {
+                            const assetId = event.target.value;
+                            setSelectedAssetId(assetId);
+                            if (!assetId) setCheckInDate("");
+                          }}
+                          className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
+                        >
+                          <option value="" disabled>
+                            {!data.canAssignAsset
+                              ? "Asset lookup unavailable"
+                              : data.vacantAssets.length
+                                ? "Select a vacant asset"
+                                : "No vacant assets available"}
                           </option>
-                        ))}
-                      </select>
-                      <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
-                        Only vacant units are listed. Your selected unit will be assigned when you save your profile.
-                      </span>
-                    </label>
+                          {data.vacantAssets.map((asset) => (
+                            <option key={asset.id} value={asset.id}>
+                              {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
+                          {!data.canAssignAsset
+                            ? "This tenant record is not linked to a property owner, so available assets cannot be identified safely. Ask the owner to link this tenant in their portfolio, then reload to see all vacant assets."
+                            : data.vacantAssets.length
+                              ? "Only vacant units are listed. Your selected unit will be assigned when you create the agreement."
+                              : "No vacant units are available. Contact the property owner; your profile cannot be saved until an asset is available."}
+                        </span>
+                      </label>
+                      {selectedAsset ? (
+                        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                          <div className="rounded-xl border border-[#e5ece6] bg-[#f8fbf8] px-3.5 py-3">
+                            <p className="text-[10px] font-semibold text-[#78857d]">Monthly rent</p>
+                            <p className="mt-1 text-[15px] font-bold text-[#203328]">
+                              ₹{Number(selectedAsset.monthlyRent).toLocaleString("en-IN")}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-[#e5ece6] bg-[#f8fbf8] px-3.5 py-3">
+                            <p className="text-[10px] font-semibold text-[#78857d]">Advance / security deposit</p>
+                            <p className="mt-1 text-[15px] font-bold text-[#203328]">
+                              ₹{Number(selectedAsset.securityDeposit).toLocaleString("en-IN")}
+                            </p>
+                          </div>
+                          <label className="block text-[11px] font-semibold text-[#3d5144]">
+                            Agreement start date
+                            <input
+                              type="date"
+                              required
+                              value={checkInDate}
+                              onChange={(event) => setCheckInDate(event.target.value)}
+                              className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08]"
+                            />
+                          </label>
+                          <div className="text-[11px] font-semibold text-[#3d5144]">
+                            Contract end date
+                            <p
+                              aria-live="polite"
+                              className="mt-1.5 flex h-12 items-center rounded-xl border border-[#dfe8e1] bg-[#f6faf6] px-3.5 text-[14px] font-normal text-[#203328]"
+                            >
+                              {contractEndDate ? formatDate(contractEndDate) : "Select agreement start date"}
+                            </p>
+                          </div>
+                          <p className="text-[10px] font-normal leading-4 text-[#78857d] sm:col-span-2">
+                            The contract end date is calculated as 11 months from your selected agreement start date.
+                          </p>
+                        </div>
+                      ) : null}
+                    </>
                   ) : data.assignedAssets.length ? (
                     <div className="space-y-2">
                       {data.assignedAssets.map((asset) => (
@@ -888,8 +1007,11 @@ function PublicTenantProfileCompletion({  token,
                     Next <ArrowRight size={15} />
                   </button>
                 ) : (
-                  <button type="submit" disabled={saving} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#176b4b] px-5 text-[12px] font-bold text-white shadow-[0_10px_22px_-14px_rgba(23,107,75,0.8)] transition hover:bg-[#10583c] disabled:cursor-wait disabled:opacity-60">
-                    {saving ? "Saving profile..." : "Save profile"} {!saving ? <ArrowRight size={15} /> : null}
+                  <button type="submit" disabled={saving || (data.requiresAssetAssignment && (!data.canAssignAsset || !selectedAssetId || !checkInDate))} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#176b4b] px-5 text-[12px] font-bold text-white shadow-[0_10px_22px_-14px_rgba(23,107,75,0.8)] transition hover:bg-[#10583c] disabled:cursor-wait disabled:opacity-60">
+                    {saving
+                      ? data.requiresAssetAssignment ? "Creating agreement..." : "Saving profile..."
+                      : data.requiresAssetAssignment ? "Create Agreement" : "Save profile"}
+                    {!saving ? <ArrowRight size={15} /> : null}
                   </button>
                 )}
               </div>

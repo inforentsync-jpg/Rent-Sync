@@ -5,6 +5,7 @@ import { hashPassword } from "@/lib/password";
 import { getOwnerSession } from "@/lib/session";
 import { shouldUseDatabase } from "@/lib/storage-mode";
 import { formatPartyAddress, PARTY_ADDRESS_LIMITS } from "@/lib/party-address";
+import { uppercaseBusinessText } from "@/lib/uppercase-business-text";
 
 type ProfileInput = {
   fullName: string;
@@ -138,7 +139,7 @@ export async function PATCH(request: Request) {
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
@@ -150,7 +151,7 @@ export async function PATCH(request: Request) {
   }
 
   const fullName = body.fullName.trim();
-  const email = body.email.trim().toLowerCase();
+  const email = body.email.trim().toUpperCase();
   const aadhaarNumber = (body.aadhaarNumber ?? "").replace(/[^0-9]/g, "").trim();
   const fullAddress = (body.fullAddress ?? "").trim();
   const addressLine1 = (body.addressLine1 ?? "").trim();

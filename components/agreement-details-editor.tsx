@@ -381,7 +381,7 @@ export default function AgreementDetailsEditor({
                     <div className="grid gap-3 sm:grid-cols-2">
                       <ApprovalField label="Tenant full name" required value={tenantDetails.fullName} onChange={(value) => { setTenantDetails((current) => ({ ...current, fullName: value })); setError(""); }} />
                       <ApprovalField label="Tenant mobile" required value={tenantDetails.mobileNumber} inputMode="numeric" maxLength={15} onChange={(value) => { setTenantDetails((current) => ({ ...current, mobileNumber: value.replace(/\D/g, "") })); setError(""); }} />
-                      <ApprovalField label="Tenant Aadhaar (12 digits)" required value={tenantDetails.aadhaarNumber} inputMode="numeric" maxLength={12} onChange={(value) => { setTenantDetails((current) => ({ ...current, aadhaarNumber: value.replace(/\D/g, "") })); setError(""); }} />
+                      <ApprovalField label={`Tenant Aadhaar (12 digits)${tenant?.aadhaarNumber ? " (locked)" : ""}`} required value={tenantDetails.aadhaarNumber} inputMode="numeric" maxLength={12} disabled={Boolean(tenant?.aadhaarNumber)} onChange={(value) => { setTenantDetails((current) => ({ ...current, aadhaarNumber: value.replace(/\D/g, "") })); setError(""); }} />
                       <PartyAddressFieldsInput
                         values={tenantDetails}
                         onChange={(field, value) => { setTenantDetails((current) => ({ ...current, [field]: value })); setError(""); }}
@@ -598,6 +598,7 @@ function ApprovalField({
   inputMode,
   maxLength,
   required = false,
+  disabled = false,
 }: {
   label: string;
   value: string;
@@ -606,6 +607,7 @@ function ApprovalField({
   inputMode?: "numeric" | "text";
   maxLength?: number;
   required?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <label className="block text-[10px] font-semibold text-[#465a4c]">
@@ -617,8 +619,9 @@ function ApprovalField({
         placeholder={placeholder}
         inputMode={inputMode}
         maxLength={maxLength}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[12px] text-[#33473a] outline-none focus:border-[#8cbd9b]"
+        className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[12px] text-[#33473a] outline-none focus:border-[#8cbd9b] disabled:cursor-not-allowed disabled:bg-[#f2f5f2] disabled:text-[#78857d]"
       />
     </label>
   );

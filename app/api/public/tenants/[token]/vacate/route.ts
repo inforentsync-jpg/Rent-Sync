@@ -28,8 +28,34 @@ export async function POST(_request: Request, { params }: { params: Promise<{ to
       return NextResponse.json({ error: "This shared tenant page is unavailable." }, { status: 404 });
     }
 
-    const result = await prisma.assetTenant.deleteMany({ where: { tenantId: tenant.id } });
-    if (!result.count) {
+    const result = await prisma.$transaction(async (transaction) => {
+      const assignments = await transaction.assetTenant.findMany({
+        where: { tenantId: tenant.id },
+        select: { assetId: true },
+      });
+      const assetIds = assignments.map(({ assetId }) => assetId);
+      if (!assetIds.length) {
+        return { removedAssetCount: 0, expiredAgreementCount: 0 };
+      }
+
+      const expiredAgreements = await transaction.rentalAgreement.updateMany({
+        where: {
+          tenantId: tenant.id,
+          assetId: { in: assetIds },
+          mergedIntoAgreementId: null,
+          status: "ACTIVE",
+        },
+        data: { status: "EXPIRED" },
+      });
+      const removedAssignments = await transaction.assetTenant.deleteMany({
+        where: { tenantId: tenant.id, assetId: { in: assetIds } },
+      });
+      return {
+        removedAssetCount: removedAssignments.count,
+        expiredAgreementCount: expiredAgreements.count,
+      };
+    }, { isolationLevel: "Serializable" });
+    if (!result.removedAssetCount) {
       return NextResponse.json(
         { error: "There are no assigned assets to vacate." },
         { status: 409, headers: { "Cache-Control": "no-store" } },
@@ -37,10 +63,21 @@ export async function POST(_request: Request, { params }: { params: Promise<{ to
     }
 
     return NextResponse.json(
-      { removedAssetCount: result.count },
+      result,
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "P2034"
+    ) {
+      return NextResponse.json(
+        { error: "The tenant or asset assignment changed while vacating. Refresh the page and try again." },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     console.error("Unable to vacate public tenant assets.", error);
     return NextResponse.json(
       { error: "Unable to vacate these assets right now." },

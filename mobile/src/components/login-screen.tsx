@@ -137,7 +137,7 @@ export default function LoginScreen({
               value={fullName}
               onChangeText={setFullName}
               placeholder="Your name"
-              autoCapitalize="words"
+              autoCapitalize="characters"
               maxLength={120}
               returnKeyType="next"
             />

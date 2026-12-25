@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/database";
+import { prisma, withDatabaseRetry } from "@/lib/database";
 import { buildArchivedAgreementData } from "@/lib/agreement-archive";
 import {
   createDevAgreement,
@@ -24,8 +24,14 @@ import { getRenewalAgreementTerm } from "@/lib/agreement-year";
 import { shouldUseDatabase } from "@/lib/storage-mode";
 import { formatPartyAddress, PARTY_ADDRESS_LIMITS } from "@/lib/party-address";
 import {
+  normalizeTenantAadhaarNumber,
+  resolveTenantAadhaarNumber,
+  TenantAadhaarError,
+} from "@/lib/tenant-aadhaar";
+import {
   syncAgreementAmountsFromAssets,
 } from "@/lib/agreement-amounts";
+import { uppercaseBusinessText } from "@/lib/uppercase-business-text";
 import {
   addAgreementDuration,
   DEFAULT_AGREEMENT_DURATION_UNIT,
@@ -116,27 +122,29 @@ export async function GET() {
   }
 
   try {
-    const owner = await prisma.propertyOwner.findUnique({
-      where: { mobileNumber: session.mobileNumber },
-      include: {
-        companies: {
-          orderBy: { createdAt: "desc" },
-          include: {
-            buildings: {
-              orderBy: { createdAt: "desc" },
-              include: {
-                assets: {
-                  orderBy: { createdAt: "desc" },
-                  include: {
-                    tenants: { include: { tenant: true } },
-                    agreements: {
-                      orderBy: { startDate: "desc" },
-                      include: { mergedMembers: { select: { assetId: true } } },
-                    },
-                    termTemplates: {
-                      orderBy: { template: { name: "asc" } },
-                      include: {
-                        template: { include: { items: { orderBy: { position: "asc" } } } },
+    const owner = await withDatabaseRetry(() =>
+      prisma.propertyOwner.findUnique({
+        where: { mobileNumber: session.mobileNumber },
+        include: {
+          companies: {
+            orderBy: { createdAt: "desc" },
+            include: {
+              buildings: {
+                orderBy: { createdAt: "desc" },
+                include: {
+                  assets: {
+                    orderBy: { createdAt: "desc" },
+                    include: {
+                      tenants: { include: { tenant: true } },
+                      agreements: {
+                        orderBy: { startDate: "desc" },
+                        include: { mergedMembers: { select: { assetId: true } } },
+                      },
+                      termTemplates: {
+                        orderBy: { template: { name: "asc" } },
+                        include: {
+                          template: { include: { items: { orderBy: { position: "asc" } } } },
+                        },
                       },
                     },
                   },
@@ -144,39 +152,39 @@ export async function GET() {
               },
             },
           },
-        },
-        buildings: {
-          where: { companyId: null },
-          orderBy: { createdAt: "desc" },
-          include: {
-            assets: {
-              orderBy: { createdAt: "desc" },
-              include: {
-                tenants: { include: { tenant: true } },
-                agreements: {
-                  orderBy: { startDate: "desc" },
-                  include: { mergedMembers: { select: { assetId: true } } },
-                },
-                termTemplates: {
-                  orderBy: { template: { name: "asc" } },
-                  include: {
-                    template: { include: { items: { orderBy: { position: "asc" } } } },
+          buildings: {
+            where: { companyId: null },
+            orderBy: { createdAt: "desc" },
+            include: {
+              assets: {
+                orderBy: { createdAt: "desc" },
+                include: {
+                  tenants: { include: { tenant: true } },
+                  agreements: {
+                    orderBy: { startDate: "desc" },
+                    include: { mergedMembers: { select: { assetId: true } } },
+                  },
+                  termTemplates: {
+                    orderBy: { template: { name: "asc" } },
+                    include: {
+                      template: { include: { items: { orderBy: { position: "asc" } } } },
+                    },
                   },
                 },
               },
             },
           },
-        },
-        tenants: { orderBy: { createdAt: "desc" } },
-        termTemplates: {
-          orderBy: { createdAt: "desc" },
-          include: {
-            items: { orderBy: { position: "asc" } },
-            assets: { select: { assetId: true } },
+          tenants: { orderBy: { createdAt: "desc" } },
+          termTemplates: {
+            orderBy: { createdAt: "desc" },
+            include: {
+              items: { orderBy: { position: "asc" } },
+              assets: { select: { assetId: true } },
+            },
           },
         },
-      },
-    });
+      }),
+    );
     if (!owner) {
       return NextResponse.json({ error: "Owner account was not found." }, { status: 404 });
     }
@@ -318,7 +326,7 @@ export async function POST(request: Request) {
   }
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
@@ -764,7 +772,7 @@ export async function POST(request: Request) {
         const rawAadhaarNumber = optionalText(body, "aadhaarNumber", 20);
         const aadhaarNumber = rawAadhaarNumber === null || rawAadhaarNumber === undefined
           ? rawAadhaarNumber
-          : rawAadhaarNumber.replace(/\D/g, "");
+          : normalizeTenantAadhaarNumber(rawAadhaarNumber);
         const fatherName = optionalText(body, "fatherName", 120);
         const email = optionalText(body, "email", 254);
         const photo = photoDataUrl(body);
@@ -776,6 +784,7 @@ export async function POST(request: Request) {
         if (businessName === undefined || businessNature === undefined || addressLine1 === undefined || addressLine2 === undefined ||
           district === undefined || state === undefined || city === undefined || postalCode === undefined ||
           legacyFullAddress === undefined || aadhaarNumber === undefined ||
+          (aadhaarNumber && !/^\d{12}$/.test(aadhaarNumber)) ||
           fatherName === undefined || email === undefined || photo === undefined ||
           (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
           return NextResponse.json({ error: "Check the optional tenant KYC details and photo." }, { status: 400 });
@@ -800,6 +809,15 @@ export async function POST(request: Request) {
       }
       return NextResponse.json({ error: "Unknown portfolio item type." }, { status: 400 });
     } catch (error) {
+      if (error instanceof TenantAadhaarError) {
+        return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      if (error && typeof error === "object" && "code" in error && error.code === "P2034") {
+        return NextResponse.json(
+          { error: "Tenant details changed while saving. Refresh the page and try again." },
+          { status: 409 },
+        );
+      }
       const message = error instanceof Error ? error.message : "Unable to save portfolio item.";
       console.error("Unable to save local owner portfolio item.", error);
       return NextResponse.json({ error: message }, { status: 400 });
@@ -898,7 +916,7 @@ export async function POST(request: Request) {
       const rawAadhaarNumber = optionalText(body, "aadhaarNumber", 20);
       const aadhaarNumber = rawAadhaarNumber === null || rawAadhaarNumber === undefined
         ? rawAadhaarNumber
-        : rawAadhaarNumber.replace(/\D/g, "");
+        : normalizeTenantAadhaarNumber(rawAadhaarNumber);
       const fatherName = optionalText(body, "fatherName", 120);
       const email = optionalText(body, "email", 254);
       const photo = photoDataUrl(body);
@@ -910,6 +928,7 @@ export async function POST(request: Request) {
       if (businessName === undefined || businessNature === undefined || addressLine1 === undefined || addressLine2 === undefined ||
         district === undefined || state === undefined || city === undefined || postalCode === undefined ||
         legacyFullAddress === undefined || aadhaarNumber === undefined ||
+        (aadhaarNumber && !/^\d{12}$/.test(aadhaarNumber)) ||
         fatherName === undefined || email === undefined || photo === undefined ||
         (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
         return NextResponse.json({ error: "Check the optional tenant KYC details and photo." }, { status: 400 });
@@ -960,6 +979,12 @@ export async function POST(request: Request) {
           if (existingTenant?.ownerId && existingTenant.ownerId !== owner.id) {
             throw new PortfolioConflictError("This mobile number is already registered with a different owner.");
           }
+          const resolvedAadhaarNumber = await resolveTenantAadhaarNumber(
+            transaction,
+            tenantData.aadhaarNumber,
+            existingTenant?.aadhaarNumber,
+            existingTenant?.id,
+          );
           if (assetId) {
             const existingAssignment = await transaction.assetTenant.findFirst({
               where: { assetId },
@@ -984,12 +1009,12 @@ export async function POST(request: Request) {
                 where: { id: existingTenant.id },
                 data: {
                   ...tenantData,
-                  aadhaarNumber: tenantData.aadhaarNumber ?? existingTenant.aadhaarNumber ?? null,
+                  aadhaarNumber: resolvedAadhaarNumber,
                   ownerId: owner.id,
                 },
               })
             : await transaction.tenant.create({
-                data: { ownerId: owner.id, ...tenantData },
+                data: { ownerId: owner.id, ...tenantData, aadhaarNumber: resolvedAadhaarNumber },
               });
           if (assetId) {
             await transaction.assetTenant.upsert({
@@ -1029,29 +1054,19 @@ export async function POST(request: Request) {
         if (existingTenant?.ownerId && existingTenant.ownerId !== owner.id) {
           throw new PortfolioConflictError("This mobile number is already registered with a different owner.");
         }
+        const resolvedAadhaarNumber = await resolveTenantAadhaarNumber(
+          transaction,
+          tenantData.aadhaarNumber,
+          existingTenant?.aadhaarNumber,
+          existingTenant?.id,
+        );
         const tenant = existingTenant
-          ? await (async () => {
-              const current = await transaction.tenant.findUnique({
+          ? await transaction.tenant.update({
                 where: { id: existingTenant.id },
-                select: {
-                  fullName: true, mobileNumber: true, businessName: true, businessNature: true,
-                  fullAddress: true, addressLine1: true, addressLine2: true, district: true,
-                  state: true, city: true, postalCode: true, aadhaarNumber: true,
-                  fatherName: true, email: true, photoDataUrl: true,
-                },
-              });
-              const updatedTenantData = {
-                ...tenantData,
-                aadhaarNumber: tenantData.aadhaarNumber ?? current?.aadhaarNumber ?? null,
-              };
-              const updated = await transaction.tenant.update({
-                where: { id: existingTenant.id },
-                data: { ...updatedTenantData, ownerId: owner.id },
-              });
-              return updated;
-            })()
+                data: { ...tenantData, aadhaarNumber: resolvedAadhaarNumber, ownerId: owner.id },
+              })
           : await transaction.tenant.create({
-              data: { ownerId: owner.id, ...tenantData },
+              data: { ownerId: owner.id, ...tenantData, aadhaarNumber: resolvedAadhaarNumber },
             });
         const existingAgreement = await transaction.rentalAgreement.findFirst({
           where: { assetId, tenantId: tenant.id, agreementYear, status: { not: "CANCELLED" }, mergedIntoAgreementId: null },
@@ -1120,12 +1135,15 @@ export async function POST(request: Request) {
           }
         }
         return { tenant, agreement, renewalAgreement };
-      });
+      }, { isolationLevel: "Serializable" });
       return NextResponse.json(result, { status: 201 });
     }
 
     return NextResponse.json({ error: "Unknown portfolio item type." }, { status: 400 });
   } catch (error) {
+    if (error instanceof TenantAadhaarError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     if (error instanceof PortfolioConflictError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
@@ -1157,7 +1175,7 @@ export async function PATCH(request: Request) {
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
@@ -1290,13 +1308,17 @@ export async function PATCH(request: Request) {
       const postalCode = optionalText(body, "postalCode", PARTY_ADDRESS_LIMITS.postalCode);
       const legacyFullAddress = optionalText(body, "fullAddress", 2000);
       const fullAddress = formatPartyAddress({ addressLine1, addressLine2, district, state, city, postalCode }) || legacyFullAddress;
-      const aadhaarNumber = optionalText(body, "aadhaarNumber", 20);
+      const rawAadhaarNumber = optionalText(body, "aadhaarNumber", 20);
+      const aadhaarNumber = rawAadhaarNumber === null || rawAadhaarNumber === undefined
+        ? rawAadhaarNumber
+        : normalizeTenantAadhaarNumber(rawAadhaarNumber);
       const fatherName = optionalText(body, "fatherName", 120);
       const email = optionalText(body, "email", 254);
       const photo = photoDataUrl(body);
       if (businessName === undefined || businessNature === undefined || addressLine1 === undefined || addressLine2 === undefined ||
         district === undefined || state === undefined || city === undefined || postalCode === undefined ||
         legacyFullAddress === undefined || aadhaarNumber === undefined ||
+        (aadhaarNumber && !/^\d{12}$/.test(aadhaarNumber)) ||
         fatherName === undefined || email === undefined || photo === undefined ||
         (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
         return NextResponse.json({ error: "Check the optional tenant KYC details and photo." }, { status: 400 });
@@ -1314,7 +1336,7 @@ export async function PATCH(request: Request) {
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unable to update portfolio item.";
         console.error("Unable to update local owner portfolio item.", error);
-        return NextResponse.json({ error: message }, { status: 400 });
+        return NextResponse.json({ error: message }, { status: error instanceof TenantAadhaarError ? 409 : 400 });
       }
     }
 
@@ -1353,13 +1375,6 @@ export async function PATCH(request: Request) {
         });
         if (!building.count) return NextResponse.json({ error: "Property not found in your account." }, { status: 404 });
       } else {
-        const duplicate = input.mobileNumber
-          ? await prisma.tenant.findFirst({
-              where: { id: { not: id }, mobileNumber: input.mobileNumber },
-              select: { id: true },
-            })
-          : null;
-        if (duplicate) return NextResponse.json({ error: "This mobile number is already registered." }, { status: 409 });
         const data = {
             fullName: input.fullName!,
             mobileNumber: input.mobileNumber,
@@ -1377,11 +1392,43 @@ export async function PATCH(request: Request) {
             email: input.email,
             photoDataUrl: input.photoDataUrl,
         };
-        const tenant = await prisma.tenant.updateMany({ where: { id, ownerId: owner.id }, data });
-        if (!tenant.count) return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
+        const tenant = await prisma.$transaction(async (transaction) => {
+          const current = await transaction.tenant.findFirst({
+            where: { id, ownerId: owner.id },
+            select: { id: true, aadhaarNumber: true },
+          });
+          if (!current) return null;
+          if (input.mobileNumber) {
+            const duplicate = await transaction.tenant.findFirst({
+              where: { id: { not: id }, mobileNumber: input.mobileNumber },
+              select: { id: true },
+            });
+            if (duplicate) throw new PortfolioConflictError("This mobile number is already registered.");
+          }
+          const aadhaarNumber = await resolveTenantAadhaarNumber(
+            transaction,
+            typeof input.aadhaarNumber === "string" ? input.aadhaarNumber : null,
+            current.aadhaarNumber,
+            current.id,
+          );
+          return transaction.tenant.update({
+            where: { id: current.id },
+            data: { ...data, aadhaarNumber },
+          });
+        }, { isolationLevel: "Serializable" });
+        if (!tenant) return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
       }
       return NextResponse.json({ success: true });
     } catch (error) {
+      if (error instanceof TenantAadhaarError || error instanceof PortfolioConflictError) {
+        return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      if (error && typeof error === "object" && "code" in error && error.code === "P2034") {
+        return NextResponse.json(
+          { error: "Tenant details changed while saving. Refresh the page and try again." },
+          { status: 409 },
+        );
+      }
       console.error(`Unable to update database owner ${kind}.`, error);
       return NextResponse.json({ error: `Unable to update ${kind}. Check the database connection.` }, { status: 503 });
     }
@@ -1537,7 +1584,7 @@ export async function DELETE(request: Request) {
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = uppercaseBusinessText(await request.json());
   } catch {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
@@ -1629,14 +1676,13 @@ export async function DELETE(request: Request) {
         } else if (kind === "tenant") {
           const records = await transaction.tenant.findMany({
             where: { id: { in: ids }, ownerId: owner.id },
-            select: { id: true, _count: { select: { agreements: true } } },
+            select: { id: true },
           });
           if (records.length !== ids.length) throw new PortfolioNotFoundError("One or more tenants were not found in your account.");
-          if (records.some((record) => record._count.agreements > 0)) {
-            throw new PortfolioConflictError(
-              "Selected tenants have agreements, so they were not deleted. Archive their agreements first; their history remains available in Deleted agreements.",
-            );
-          }
+          await transaction.rentalAgreement.updateMany({
+            where: { tenantId: { in: ids } },
+            data: { status: "EXPIRED" },
+          });
           await transaction.tenant.deleteMany({ where: { id: { in: ids }, ownerId: owner.id } });
         } else {
           const records = await transaction.rentalAgreement.findMany({
@@ -1664,21 +1710,26 @@ export async function DELETE(request: Request) {
             throw new PortfolioConflictError("Split merged agreements before archiving them.");
           }
           for (const record of records) {
+            const tenant = record.tenant;
+            const tenantId = record.tenantId;
+            if (!tenant || !tenantId) {
+              throw new PortfolioConflictError("This agreement no longer has tenant details to archive.");
+            }
             await transaction.archivedRentalAgreement.create({
-              data: buildArchivedAgreementData(owner.id, record),
+              data: buildArchivedAgreementData(owner.id, { ...record, tenant }),
             });
             await transaction.agreementRenewalDismissal.upsert({
               where: {
                 assetId_tenantId_agreementYear: {
                   assetId: record.assetId,
-                  tenantId: record.tenantId,
+                  tenantId,
                   agreementYear: record.agreementYear,
                 },
               },
               update: {},
               create: {
                 assetId: record.assetId,
-                tenantId: record.tenantId,
+                tenantId,
                 agreementYear: record.agreementYear,
               },
             });
@@ -1783,15 +1834,16 @@ export async function DELETE(request: Request) {
     } else if (kind === "tenant") {
       const tenant = await prisma.tenant.findFirst({
         where: { id, ownerId: owner.id },
-        select: { id: true, _count: { select: { agreements: true } } },
+        select: { id: true },
       });
       if (!tenant) return NextResponse.json({ error: "Tenant not found in your account." }, { status: 404 });
-      if (tenant._count.agreements) {
-        return NextResponse.json({
-          error: `This tenant has ${tenant._count.agreements} agreement ${tenant._count.agreements === 1 ? "record" : "records"} and was not deleted. Archive those agreements first; their history remains available in Deleted agreements.`,
-        }, { status: 409 });
-      }
-      await prisma.tenant.delete({ where: { id: tenant.id } });
+      await prisma.$transaction(async (transaction) => {
+        await transaction.rentalAgreement.updateMany({
+          where: { tenantId: tenant.id },
+          data: { status: "EXPIRED" },
+        });
+        await transaction.tenant.delete({ where: { id: tenant.id } });
+      }, { isolationLevel: "Serializable" });
     } else {
       const agreement = await prisma.rentalAgreement.findFirst({
         where: { id, asset: { building: { ownerId: owner.id } } },
@@ -1817,22 +1869,27 @@ export async function DELETE(request: Request) {
       if (agreement.mergedMembers.length > 0 || agreement.mergedIntoAgreementId) {
         return NextResponse.json({ error: "Split this merged agreement before archiving it." }, { status: 409 });
       }
+      const tenant = agreement.tenant;
+      const tenantId = agreement.tenantId;
+      if (!tenant || !tenantId) {
+        return NextResponse.json({ error: "This agreement no longer has tenant details to archive." }, { status: 409 });
+      }
       await prisma.$transaction(async (transaction) => {
         await transaction.archivedRentalAgreement.create({
-          data: buildArchivedAgreementData(owner.id, agreement),
+          data: buildArchivedAgreementData(owner.id, { ...agreement, tenant }),
         });
         await transaction.agreementRenewalDismissal.upsert({
           where: {
             assetId_tenantId_agreementYear: {
               assetId: agreement.assetId,
-              tenantId: agreement.tenantId,
+              tenantId,
               agreementYear: agreement.agreementYear,
             },
           },
           update: {},
           create: {
             assetId: agreement.assetId,
-            tenantId: agreement.tenantId,
+            tenantId,
             agreementYear: agreement.agreementYear,
           },
         });

@@ -1,4 +1,10 @@
 import { randomUUID } from "node:crypto";
+import {
+  normalizeTenantAadhaarNumber,
+  TENANT_AADHAAR_ALREADY_LINKED,
+  TENANT_AADHAAR_LOCKED,
+  TenantAadhaarError,
+} from "@/lib/tenant-aadhaar";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { addElevenMonthTerm } from "@/lib/rental-agreement";
@@ -110,7 +116,7 @@ export type DevAgreement = {
   securityDeposit: number;
   terms: string;
   importantTerms?: string;
-  status: "ACTIVE" | "DRAFT" | "MERGED" | "CANCELLED";
+  status: "ACTIVE" | "DRAFT" | "MERGED" | "CANCELLED" | "EXPIRED";
   agreementYear: number;
   ownerApprovedAt?: string | null;
   tenantApprovedAt?: string | null;
@@ -752,7 +758,22 @@ export function updateDevPortfolioItem(
     tenant.state = input.state;
     tenant.city = input.city;
     tenant.postalCode = input.postalCode;
-    tenant.aadhaarNumber = input.aadhaarNumber;
+    const currentAadhaarNumber = normalizeTenantAadhaarNumber(tenant.aadhaarNumber);
+    const submittedAadhaarNumber = normalizeTenantAadhaarNumber(input.aadhaarNumber);
+    if (currentAadhaarNumber && submittedAadhaarNumber && currentAadhaarNumber !== submittedAadhaarNumber) {
+      throw new TenantAadhaarError(TENANT_AADHAAR_LOCKED);
+    }
+    if (
+      !currentAadhaarNumber &&
+      submittedAadhaarNumber &&
+      store.tenants.some((entry) =>
+        entry.id !== tenant.id &&
+        normalizeTenantAadhaarNumber(entry.aadhaarNumber) === submittedAadhaarNumber,
+      )
+    ) {
+      throw new TenantAadhaarError(TENANT_AADHAAR_ALREADY_LINKED);
+    }
+    tenant.aadhaarNumber = currentAadhaarNumber || submittedAadhaarNumber || null;
     tenant.fatherName = input.fatherName;
     tenant.email = input.email;
     tenant.photoDataUrl = input.photoDataUrl;
@@ -780,7 +801,6 @@ export function resetDevTenantDetails(ownerMobile: string, id: string) {
       state: null,
       city: null,
       postalCode: null,
-      aadhaarNumber: null,
       fatherName: null,
       email: null,
       photoDataUrl: null,
@@ -841,11 +861,8 @@ export function deleteDevPortfolioItem(
     } else if (kind === "tenant") {
       const tenant = store.tenants.find((entry) => entry.id === id && entry.ownerId === owner.id);
       if (!tenant) throw new Error("Tenant not found in your account.");
-      const agreementCount = store.agreements.filter((entry) => entry.tenantId === id).length;
-      if (agreementCount) {
-        throw new DevPortfolioConflictError(
-          `This tenant has ${agreementCount} agreement ${agreementCount === 1 ? "record" : "records"} and was not deleted. Archive those agreements first; their history remains available in Deleted agreements.`,
-        );
+      for (const agreement of store.agreements) {
+        if (agreement.tenantId === id) agreement.status = "EXPIRED";
       }
       store.tenants = store.tenants.filter((entry) => entry.id !== id);
     } else {
@@ -943,12 +960,8 @@ export function deleteDevPortfolioItems(
         (entry) => selectedIds.has(entry.id) && entry.ownerId === owner.id,
       );
       if (records.length !== selectedIds.size) throw new Error("One or more tenants were not found in your account.");
-      if (records.some((tenant) =>
-        store.agreements.some((agreement) => agreement.tenantId === tenant.id)
-      )) {
-        throw new DevPortfolioConflictError(
-          "Selected tenants have agreements, so they were not deleted. Archive their agreements first; their history remains available in Deleted agreements.",
-        );
+      for (const agreement of store.agreements) {
+        if (selectedIds.has(agreement.tenantId)) agreement.status = "EXPIRED";
       }
       store.tenants = store.tenants.filter((entry) => !selectedIds.has(entry.id));
     } else {
@@ -1099,6 +1112,25 @@ export function createDevTenant(
             entry.fullName.toLowerCase() === fullName.toLowerCase() &&
             entry.mobileNumber === null,
         );
+    const currentAadhaarNumber = normalizeTenantAadhaarNumber(tenant?.aadhaarNumber);
+    const submittedAadhaarNumber = normalizeTenantAadhaarNumber(kyc.aadhaarNumber);
+    if (currentAadhaarNumber && submittedAadhaarNumber && currentAadhaarNumber !== submittedAadhaarNumber) {
+      throw new TenantAadhaarError(TENANT_AADHAAR_LOCKED);
+    }
+    if (
+      !currentAadhaarNumber &&
+      submittedAadhaarNumber &&
+      store.tenants.some((entry) =>
+        entry.id !== tenant?.id &&
+        normalizeTenantAadhaarNumber(entry.aadhaarNumber) === submittedAadhaarNumber,
+      )
+    ) {
+      throw new TenantAadhaarError(TENANT_AADHAAR_ALREADY_LINKED);
+    }
+    const safeKyc = {
+      ...kyc,
+      aadhaarNumber: currentAadhaarNumber || submittedAadhaarNumber || null,
+    };
     const now = new Date().toISOString();
     if (!tenant) {
       tenant = {
@@ -1106,7 +1138,7 @@ export function createDevTenant(
         ownerId: owner.id,
         fullName,
         mobileNumber,
-        ...kyc,
+        ...safeKyc,
         assetIds: [],
         createdAt: now,
         updatedAt: now,
@@ -1117,7 +1149,7 @@ export function createDevTenant(
     } else {
       tenant.fullName = fullName;
       tenant.mobileNumber = mobileNumber;
-      Object.assign(tenant, kyc);
+      Object.assign(tenant, safeKyc);
       tenant.updatedAt = now;
     }
     if (assetId && asset && !tenant.assetIds.includes(asset.id)) {
@@ -1461,6 +1493,21 @@ export async function updateDevAgreementDetails(
     }
     const tenant = store.tenants.find((entry) => entry.id === agreement.tenantId);
     if (!tenant) throw new Error("Tenant not found in this agreement.");
+    const currentAadhaarNumber = normalizeTenantAadhaarNumber(tenant.aadhaarNumber);
+    const submittedAadhaarNumber = normalizeTenantAadhaarNumber(input.tenantAadhaarNumber);
+    if (currentAadhaarNumber && submittedAadhaarNumber && currentAadhaarNumber !== submittedAadhaarNumber) {
+      throw new TenantAadhaarError(TENANT_AADHAAR_LOCKED);
+    }
+    if (
+      !currentAadhaarNumber &&
+      submittedAadhaarNumber &&
+      store.tenants.some((entry) =>
+        entry.id !== tenant.id &&
+        normalizeTenantAadhaarNumber(entry.aadhaarNumber) === submittedAadhaarNumber,
+      )
+    ) {
+      throw new TenantAadhaarError(TENANT_AADHAAR_ALREADY_LINKED);
+    }
     if (store.tenants.some((entry) => entry.id !== tenant.id && entry.mobileNumber === input.tenantMobileNumber)) {
       throw new DevAgreementConflictError("This tenant mobile number is already registered.");
     }
@@ -1547,7 +1594,7 @@ export async function updateDevAgreementDetails(
       state: input.tenantState,
       city: input.tenantCity,
       postalCode: input.tenantPostalCode,
-      aadhaarNumber: input.tenantAadhaarNumber,
+      aadhaarNumber: currentAadhaarNumber || submittedAadhaarNumber || null,
       updatedAt: new Date().toISOString(),
     });
     Object.assign(building, {
