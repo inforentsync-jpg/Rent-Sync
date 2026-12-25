@@ -13,6 +13,8 @@ import { shouldUseDatabase } from "@/lib/storage-mode";
 
 export const dynamic = "force-dynamic";
 
+class PublicTenantAssignmentConflictError extends Error {}
+
 export async function GET(_request: Request, { params }: { params: Promise<{ token: string }> }) {
   if (!shouldUseDatabase()) {
     return NextResponse.json(
@@ -56,6 +58,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       where: { publicShareTokenHash: tokenHash },
       select: {
         id: true,
+        ownerId: true,
         fullName: true,
         mobileNumber: true,
         email: true,
@@ -69,6 +72,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
         postalCode: true,
         aadhaarNumber: true,
         fatherName: true,
+        assets: { select: { assetId: true } },
       },
     });
     if (!tenant) {
@@ -85,11 +89,22 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       return NextResponse.json({ error: "Submit valid tenant profile fields." }, { status: 400 });
     }
     const submitted = body as Record<string, unknown>;
+    const rawAssetId = submitted.assetId;
+    if (rawAssetId !== undefined && typeof rawAssetId !== "string") {
+      return NextResponse.json({ error: "Select a valid vacant asset." }, { status: 400 });
+    }
+    const assetId = typeof rawAssetId === "string" ? rawAssetId.trim() : "";
+    if (assetId.length > 100) {
+      return NextResponse.json({ error: "Select a valid vacant asset." }, { status: 400 });
+    }
+    const submittedProfile = Object.fromEntries(
+      Object.entries(submitted).filter(([field]) => field !== "assetId"),
+    );
     const allowedFields = new Set<PublicTenantProfileField>(publicTenantProfileFieldNames);
     const updates: Partial<Record<Exclude<PublicTenantProfileField, "email">, string>> = {};
     let emailUpdate: string | null | undefined;
 
-    for (const [field, rawValue] of Object.entries(submitted)) {
+    for (const [field, rawValue] of Object.entries(submittedProfile)) {
       if (!Object.hasOwn(publicTenantProfileFields, field) || !allowedFields.has(field as PublicTenantProfileField)) {
         return NextResponse.json(
           { error: "Only tenant profile fields can be updated from this link." },
@@ -130,6 +145,17 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       }
     }
 
+    if (assetId && (
+      getMissingFields(tenant).length === 0 ||
+      tenant.ownerId === null ||
+      tenant.assets.length > 0
+    )) {
+      return NextResponse.json(
+        { error: "An asset cannot be selected for this tenant profile. Contact the property owner for an assignment." },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     const updatedTenant = { ...tenant, ...updates, ...(emailUpdate !== undefined ? { email: emailUpdate } : {}) };
     const remainingFields = getMissingFields(updatedTenant);
     if (remainingFields.length) {
@@ -147,7 +173,62 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
       city: updatedTenant.city,
       postalCode: updatedTenant.postalCode,
     };
-    if (Object.keys(updates).length || emailUpdate !== undefined) {
+
+    if (assetId) {
+      await prisma.$transaction(async (transaction) => {
+        const currentTenant = await transaction.tenant.findUnique({
+          where: { id: tenant.id },
+          select: { ownerId: true, assets: { select: { assetId: true } } },
+        });
+        if (
+          !currentTenant ||
+          currentTenant.ownerId !== tenant.ownerId ||
+          currentTenant.assets.length > 0
+        ) {
+          throw new PublicTenantAssignmentConflictError(
+            "An asset is already assigned to this tenant. Contact the property owner if it needs to be changed.",
+          );
+        }
+        const vacantAsset = await transaction.asset.findFirst({
+          where: {
+            id: assetId,
+            building: { ownerId: tenant.ownerId },
+            tenants: { none: {} },
+          },
+          select: { id: true },
+        });
+        if (!vacantAsset) {
+          throw new PublicTenantAssignmentConflictError(
+            "That asset is no longer vacant. Refresh the page and choose another asset.",
+          );
+        }
+        await transaction.assetTenant.create({
+          data: { assetId: vacantAsset.id, tenantId: tenant.id },
+        }).catch((error: unknown) => {
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "P2002"
+          ) {
+            throw new PublicTenantAssignmentConflictError(
+              "That asset was just assigned to another tenant. Refresh the page and choose another asset.",
+            );
+          }
+          throw error;
+        });
+        if (Object.keys(updates).length || emailUpdate !== undefined) {
+          await transaction.tenant.update({
+            where: { id: tenant.id },
+            data: {
+              ...updates,
+              ...(emailUpdate !== undefined ? { email: emailUpdate } : {}),
+              fullAddress: formatPartyAddress(address),
+            },
+          });
+        }
+      }, { isolationLevel: "Serializable" });
+    } else if (Object.keys(updates).length || emailUpdate !== undefined) {
       await prisma.tenant.update({
         where: { id: tenant.id },
         data: {
@@ -164,6 +245,23 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
     }
     return NextResponse.json(data, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof PublicTenantAssignmentConflictError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "P2034"
+    ) {
+      return NextResponse.json(
+        { error: "The profile or asset changed while saving. Refresh the page and try again." },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
       return NextResponse.json(
         { error: "That mobile number is already used by another tenant. Contact the property owner to update it." },

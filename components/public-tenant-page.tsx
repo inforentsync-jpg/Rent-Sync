@@ -30,6 +30,13 @@ type PublicAgreement = ReviewableAgreement & {
 type PublicTenantData = {
   profileComplete: boolean;
   missingProfileFields: PublicTenantProfileField[];
+  canAssignAsset: boolean;
+  vacantAssets: {
+    id: string;
+    name: string;
+    unitNumber: string;
+    buildingName: string;
+  }[];
   tenant: {
     fullName: string;
     mobileNumber: string | null;
@@ -486,6 +493,7 @@ function PublicTenantProfileCompletion({  token,
     Object.fromEntries(publicTenantProfileFieldNames.map((field) => [field, data.tenant[field] ?? ""])),
   );
   const [showForm, setShowForm] = useState(false);
+  const [selectedAssetId, setSelectedAssetId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -512,9 +520,12 @@ function PublicTenantProfileCompletion({  token,
       const response = await fetch(`/api/public/tenants/${encodeURIComponent(token)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.fromEntries(
-          publicTenantProfileFieldNames.map((field) => [field, values[field] ?? ""]),
-        )),
+        body: JSON.stringify({
+          ...Object.fromEntries(
+            publicTenantProfileFieldNames.map((field) => [field, values[field] ?? ""]),
+          ),
+          ...(selectedAssetId ? { assetId: selectedAssetId } : {}),
+        }),
       });
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
@@ -627,6 +638,29 @@ function PublicTenantProfileCompletion({  token,
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-[#f6faf6] px-3 py-2.5 sm:mb-5 sm:gap-3 sm:px-4 sm:py-3">
                 <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">All profile details are shown. You can edit completed fields too. Enter your residential address as shown on your Aadhaar card, not your business address.</p>
               </div>
+              {data.canAssignAsset ? (
+                <label className="mb-4 block text-[11px] font-semibold text-[#3d5144]">
+                  Vacant asset lookup (optional)
+                  <select
+                    value={selectedAssetId}
+                    disabled={!data.vacantAssets.length}
+                    onChange={(event) => setSelectedAssetId(event.target.value)}
+                    className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
+                  >
+                    <option value="">
+                      {data.vacantAssets.length ? "Complete profile without assigning an asset" : "No vacant assets available"}
+                    </option>
+                    {data.vacantAssets.map((asset) => (
+                      <option key={asset.id} value={asset.id}>
+                        {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
+                    Only vacant units are listed. Your selected unit will be assigned when you save your profile.
+                  </span>
+                </label>
+              ) : null}
               <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
                 {tenantProfileDisplayOrder.map((field) => (
                   <Fragment key={field}>

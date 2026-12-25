@@ -11,6 +11,7 @@ export async function getPublicTenantData(token: string) {
   const tenant = await prisma.tenant.findUnique({
     where: { publicShareTokenHash: tokenHash },
     select: {
+      ownerId: true,
       fullName: true,
       mobileNumber: true,
       businessName: true,
@@ -101,9 +102,30 @@ export async function getPublicTenantData(token: string) {
   if (!tenant) return null;
   const missingProfileFields = getMissingPublicTenantProfileFields(tenant);
   const profileComplete = missingProfileFields.length === 0;
+  const canAssignAsset = !profileComplete && tenant.ownerId !== null && tenant.assets.length === 0;
+  const vacantAssets = canAssignAsset
+    ? await prisma.asset.findMany({
+        where: {
+          building: { ownerId: tenant.ownerId },
+          tenants: { none: {} },
+        },
+        orderBy: [{ name: "asc" }, { unitNumber: "asc" }],
+        select: {
+          id: true,
+          name: true,
+          unitNumber: true,
+          building: { select: { name: true } },
+        },
+      })
+    : [];
   return {
     profileComplete,
     missingProfileFields,
+    canAssignAsset,
+    vacantAssets: vacantAssets.map(({ building, ...asset }) => ({
+      ...asset,
+      buildingName: building.name,
+    })),
     tenant: {
       fullName: tenant.fullName,
       mobileNumber: tenant.mobileNumber,
