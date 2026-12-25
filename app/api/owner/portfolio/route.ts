@@ -968,6 +968,15 @@ export async function POST(request: Request) {
             if (existingAssignment && existingAssignment.tenantId !== existingTenant?.id) {
               throw new PortfolioConflictError("This unit is already assigned to a tenant.");
             }
+            const today = new Date();
+            today.setUTCHours(0, 0, 0, 0);
+            const activeAgreement = await transaction.rentalAgreement.findFirst({
+              where: { assetId, status: "ACTIVE", endDate: { gte: today } },
+              select: { id: true },
+            });
+            if (activeAgreement) {
+              throw new PortfolioConflictError("This asset has an active rental agreement and cannot be reassigned yet.");
+            }
           }
 
           const tenant = existingTenant

@@ -189,11 +189,19 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ to
             "An asset is already assigned to this tenant. Contact the property owner if it needs to be changed.",
           );
         }
+        const today = new Date();
+        today.setUTCHours(0, 0, 0, 0);
         const vacantAsset = await transaction.asset.findFirst({
           where: {
             id: assetId,
             building: { ownerId: tenant.ownerId },
             tenants: { none: {} },
+            agreements: {
+              none: {
+                status: "ACTIVE",
+                endDate: { gte: today },
+              },
+            },
           },
           select: { id: true },
         });

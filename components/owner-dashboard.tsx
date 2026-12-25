@@ -216,9 +216,15 @@ function getLocalDateInputValue() {
   return `${today.getFullYear()}-${month}-${day}`;
 }
 
-function getVacantAssets(assets: Asset[], tenants: Tenant[]) {
+function getVacantAssets(assets: Asset[], tenants: Tenant[], agreements: Agreement[]) {
   const assignedAssetIds = new Set(tenants.flatMap((tenant) => tenant.assetIds));
-  return assets.filter((asset) => !assignedAssetIds.has(asset.id));
+  const today = new Date().toISOString().slice(0, 10);
+  const reservedAssetIds = new Set(
+    agreements
+      .filter((agreement) => agreement.status === "ACTIVE" && agreement.endDate >= today)
+      .map((agreement) => agreement.assetId),
+  );
+  return assets.filter((asset) => !assignedAssetIds.has(asset.id) && !reservedAssetIds.has(asset.id));
 }
 
 export default function OwnerDashboard() {
@@ -311,7 +317,7 @@ export default function OwnerDashboard() {
   const selectionScope = `${selectedModule}:${selectedAgreementYear ?? "all"}:${selectedAgreementBuildingId}:${selectedAssetBuildingId}:${selectedTenantBuildingId}`;
   const selectedRecordIds =
     recordSelection.scope === selectionScope ? recordSelection.ids : [];
-  const vacantAssets = getVacantAssets(portfolio.assets, portfolio.tenants);
+  const vacantAssets = getVacantAssets(portfolio.assets, portfolio.tenants, portfolio.agreements);
 
   const fetchPortfolio = useCallback(async () => {
     const response = await fetch("/api/owner/portfolio", { cache: "no-store" });

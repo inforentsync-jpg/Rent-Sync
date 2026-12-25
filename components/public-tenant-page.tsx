@@ -122,11 +122,36 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
   const agreementYears = [...new Set(data.agreements.map((agreement) => agreement.startDate.slice(0, 4)))].sort((a, b) => b.localeCompare(a));
   const [selectedAgreementYear, setSelectedAgreementYear] = useState<string | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
+  const [vacateDialogOpen, setVacateDialogOpen] = useState(false);
+  const [vacating, setVacating] = useState(false);
+  const [vacateError, setVacateError] = useState("");
   const activeAgreementYear = selectedAgreementYear ?? agreementYears[0] ?? null;
   const currentAgreements = data.agreements.filter((agreement) => {
     if (agreement.status === "CANCELLED") return false;
     return agreement.endDate >= today;
   });
+
+  async function confirmVacate() {
+    setVacating(true);
+    setVacateError("");
+    try {
+      const response = await fetch(`/api/public/tenants/${encodeURIComponent(token)}/vacate`, {
+        method: "POST",
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+          ? payload.error
+          : "Unable to vacate these assets right now.";
+        throw new Error(message);
+      }
+      window.location.reload();
+    } catch (cause) {
+      setVacateError(cause instanceof Error ? cause.message : "Unable to vacate these assets right now.");
+    } finally {
+      setVacating(false);
+    }
+  }
 
   if (!data.profileComplete) {
     return <PublicTenantProfileCompletion token={token} data={data} />;
@@ -185,9 +210,23 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
             <span className="text-[9px] font-bold uppercase tracking-[0.18em] text-[#d7f6dd]">Tenant</span>
           </div>
 
-          <h1 className="mt-5 text-[38px] font-black leading-[0.92] tracking-[-0.09em] text-white">
-            {data.tenant.fullName}
-          </h1>
+          <div className="mt-5 flex items-start justify-between gap-3">
+            <h1 className="min-w-0 flex-1 break-words text-[38px] font-black leading-[0.92] tracking-[-0.09em] text-white">
+              {data.tenant.fullName}
+            </h1>
+            {data.assets.length ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setVacateError("");
+                  setVacateDialogOpen(true);
+                }}
+                className="shrink-0 rounded-xl border border-[#ffd9c2]/45 bg-white/10 px-3 py-2 text-[10px] font-bold text-white transition hover:bg-[#fff4ed] hover:text-[#995634] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                Vacate
+              </button>
+            ) : null}
+          </div>
           <p className="mt-2 text-[12px] leading-5 text-white/75">
             {primaryAsset ? `${primaryAsset.buildingName} • ${primaryAsset.city}` : data.tenant.formattedAddress || "Tenant agreement and property details"}
           </p>
@@ -362,6 +401,51 @@ export default function PublicTenantPage({ data, token }: { data: PublicTenantDa
       </div>
       {editingProfile ? (
         <PublicTenantProfileEditor token={token} data={data} onClose={() => setEditingProfile(false)} />
+      ) : null}
+      {vacateDialogOpen ? (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[#10251bcc] p-4 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !vacating) setVacateDialogOpen(false);
+          }}
+        >
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="vacate-assets-title"
+            className="w-full max-w-md rounded-2xl border border-white/70 bg-white p-5 shadow-[0_36px_100px_-32px_rgba(0,0,0,0.55)] sm:p-6"
+          >
+            <h2 id="vacate-assets-title" className="text-[18px] font-bold tracking-[-0.04em] text-[#203328]">
+              Vacate all assigned assets?
+            </h2>
+            <p className="mt-2 text-[12px] leading-5 text-[#66766c]">
+              This removes all assigned assets from your tenant profile. Your tenant account and rental agreement records will remain unchanged.
+            </p>
+            {vacateError ? (
+              <p role="alert" className="mt-4 rounded-xl border border-[#f0d7ca] bg-[#fff7f2] px-4 py-3 text-[12px] leading-5 text-[#995634]">
+                {vacateError}
+              </p>
+            ) : null}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={vacating}
+                onClick={() => setVacateDialogOpen(false)}
+                className="min-h-10 rounded-xl border border-[#e1e9e2] px-4 text-[11px] font-semibold text-[#54665a] transition hover:bg-[#f7faf7] disabled:opacity-50"
+              >
+                Keep assets
+              </button>
+              <button
+                type="button"
+                disabled={vacating}
+                onClick={() => void confirmVacate()}
+                className="min-h-10 rounded-xl bg-[#a44732] px-4 text-[11px] font-bold text-white transition hover:bg-[#883a29] disabled:cursor-wait disabled:opacity-60"
+              >
+                {vacating ? "Vacating..." : "Confirm Vacate"}
+              </button>
+            </div>
+          </section>
+        </div>
       ) : null}
     </main>
   );

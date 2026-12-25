@@ -116,6 +116,12 @@ export async function getPublicTenantData(token: string) {
         where: {
           building: { ownerId: tenant.ownerId },
           tenants: { none: {} },
+          agreements: {
+            none: {
+              status: "ACTIVE",
+              endDate: { gte: today },
+            },
+          },
         },
         orderBy: [{ name: "asc" }, { unitNumber: "asc" }],
         select: {
