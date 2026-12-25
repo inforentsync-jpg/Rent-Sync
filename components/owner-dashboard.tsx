@@ -216,6 +216,11 @@ function getLocalDateInputValue() {
   return `${today.getFullYear()}-${month}-${day}`;
 }
 
+function getVacantAssets(assets: Asset[], tenants: Tenant[]) {
+  const assignedAssetIds = new Set(tenants.flatMap((tenant) => tenant.assetIds));
+  return assets.filter((asset) => !assignedAssetIds.has(asset.id));
+}
+
 export default function OwnerDashboard() {
   const routeState = useSyncExternalStore(
     subscribeToDashboardRoute,
@@ -306,6 +311,7 @@ export default function OwnerDashboard() {
   const selectionScope = `${selectedModule}:${selectedAgreementYear ?? "all"}:${selectedAgreementBuildingId}:${selectedAssetBuildingId}:${selectedTenantBuildingId}`;
   const selectedRecordIds =
     recordSelection.scope === selectionScope ? recordSelection.ids : [];
+  const vacantAssets = getVacantAssets(portfolio.assets, portfolio.tenants);
 
   const fetchPortfolio = useCallback(async () => {
     const response = await fetch("/api/owner/portfolio", { cache: "no-store" });
@@ -474,10 +480,7 @@ export default function OwnerDashboard() {
   }
 
   function openTenantAssetAssignment() {
-    const availableAssets = portfolio.assets.filter(
-      (asset) => !portfolio.tenants.some((tenant) => tenant.assetIds.includes(asset.id)),
-    );
-    const firstAsset = availableAssets[0];
+    const firstAsset = vacantAssets[0];
     setTenantAssetAssignmentId(firstAsset?.id ?? "");
     setTenantAssetAssignmentStartDate(
       firstAsset?.agreementStartDate?.slice(0, 10) || getLocalDateInputValue(),
@@ -557,13 +560,8 @@ export default function OwnerDashboard() {
             agreementDurationUnit: "MONTH",
             agreementDurationValue: "11",
           }
-        : kind === "tenant" && portfolio.assets.length === 1
-        ? {
-            assetId: portfolio.assets[0].id,
-            startDate: getLocalDateInputValue(),
-          }
         : kind === "tenant"
-          ? {}
+          ? { assetId: "", startDate: "" }
         : {});
     setFormError("");
   }
@@ -2358,7 +2356,34 @@ export default function OwnerDashboard() {
                 </div>
               </>}
               {formKind === "tenant" && <>
-                <SelectField label="Asset (optional)" name="assetId" value={form.assetId ?? ""} options={portfolio.assets.map((entry) => [`${entry.id}`, `${entry.name} · ${entry.unitNumber}`])} required={false} setForm={setForm} />
+                <label className="block text-[10px] font-semibold text-[#465a4c]">
+                  Vacant asset (optional)
+                  <select
+                    name="assetId"
+                    value={form.assetId ?? ""}
+                    onChange={(event) => setForm((current) => ({
+                      ...current,
+                      assetId: event.target.value,
+                      startDate: event.target.value ? current.startDate ?? "" : "",
+                    }))}
+                    className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"
+                  >
+                    <option value="">Create without assigning an asset</option>
+                    {vacantAssets.map((asset) => {
+                      const building = portfolio.buildings.find((entry) => entry.id === asset.buildingId);
+                      return (
+                        <option key={asset.id} value={asset.id}>
+                          {asset.name} · {asset.unitNumber}{building ? ` · ${building.name}` : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                {!vacantAssets.length ? (
+                  <p className="mt-2 rounded-lg bg-[#f7faf7] px-3 py-2 text-[10px] text-[#718078]">
+                    No vacant assets are available. You can still create this tenant without an assignment.
+                  </p>
+                ) : null}
                 <TextField label="Tenant full name" name="fullName" value={form.fullName ?? ""} placeholder="Tenant's full name" setForm={setForm} />
                 <TextField label="Tenant mobile (optional)" name="mobileNumber" value={form.mobileNumber ?? ""} placeholder="919876543210" type="tel" required={false} setForm={setForm} />
                 <TextField label="Business name (optional)" name="businessName" value={form.businessName ?? ""} placeholder="Business or employer" required={false} setForm={setForm} />
@@ -2389,9 +2414,9 @@ export default function OwnerDashboard() {
                     reader.readAsDataURL(file);
                   }} className="mt-1.5 block w-full text-[11px] text-[#53675a]" />
                 </label>
-                <TextField label="Agreement start date (optional)" name="startDate" value={form.startDate ?? ""} placeholder="" type="date" required={false} setForm={setForm} />
+                {form.assetId ? <TextField label="Agreement start date (optional)" name="startDate" value={form.startDate ?? ""} placeholder="" type="date" required={false} setForm={setForm} /> : null}
                 <p className="mt-3 text-[10px] text-[#849188]">Tenants without a mobile number can be recorded, but cannot sign in until one is added.</p>
-                <p className="mt-2 text-[10px] text-[#849188]">Tenant name is the only required field. Select both an asset and agreement start date to create an agreement using that asset&apos;s configured duration.</p>
+                <p className="mt-2 text-[10px] text-[#849188]">Tenant name is required. A selected vacant asset is assigned when you save. After selecting an asset, add an agreement start date if you also want an agreement created automatically.</p>
               </>}
               {formKind === "agreement" && <>
                 <label className="block text-[10px] font-semibold text-[#465a4c]">Asset<select required value={form.assetId ?? ""} onChange={(event) => {
@@ -2440,10 +2465,7 @@ export default function OwnerDashboard() {
             </div>
             <form onSubmit={assignTenantAsset} className="px-6 py-5">
               {(() => {
-                const availableAssets = portfolio.assets.filter(
-                  (asset) => !portfolio.tenants.some((tenant) => tenant.assetIds.includes(asset.id)),
-                );
-                return availableAssets.length ? (
+                return vacantAssets.length ? (
                   <>
                     <label className="block text-[10px] font-semibold text-[#465a4c]">
                       Available asset
@@ -2451,7 +2473,7 @@ export default function OwnerDashboard() {
                         required
                         value={tenantAssetAssignmentId}
                         onChange={(event) => {
-                          const asset = availableAssets.find((entry) => entry.id === event.target.value);
+                          const asset = vacantAssets.find((entry) => entry.id === event.target.value);
                           setTenantAssetAssignmentId(event.target.value);
                           setTenantAssetAssignmentStartDate(
                             asset?.agreementStartDate?.slice(0, 10) || getLocalDateInputValue(),
@@ -2460,7 +2482,7 @@ export default function OwnerDashboard() {
                         className="mt-1.5 h-10 w-full rounded-lg border border-[#e4eae5] bg-[#fcfdfc] px-3 text-[11px] font-normal text-[#33473a] outline-none focus:border-[#8cbd9b]"
                       >
                         <option value="">Select asset</option>
-                        {availableAssets.map((asset) => {
+                        {vacantAssets.map((asset) => {
                           const building = portfolio.buildings.find((entry) => entry.id === asset.buildingId);
                           return (
                             <option key={asset.id} value={asset.id}>

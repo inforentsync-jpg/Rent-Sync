@@ -768,10 +768,10 @@ export async function POST(request: Request) {
         const fatherName = optionalText(body, "fatherName", 120);
         const email = optionalText(body, "email", 254);
         const photo = photoDataUrl(body);
-        if (!fullName || Boolean(assetId) !== Boolean(startDate) ||
+        if (!fullName || (startDate && !assetId) ||
           (startDate && !isValidIsoDate(startDate)) ||
           (mobileNumber && !/^\d{10,15}$/.test(mobileNumber))) {
-          return NextResponse.json({ error: "Enter a tenant name. To create an agreement, select both an asset and a valid start date. If provided, the mobile number must be valid." }, { status: 400 });
+          return NextResponse.json({ error: "Enter a tenant name. Select an asset before adding an agreement start date. If provided, the mobile number must be valid." }, { status: 400 });
         }
         if (businessName === undefined || businessNature === undefined || addressLine1 === undefined || addressLine2 === undefined ||
           district === undefined || state === undefined || city === undefined || postalCode === undefined ||
@@ -902,10 +902,10 @@ export async function POST(request: Request) {
       const fatherName = optionalText(body, "fatherName", 120);
       const email = optionalText(body, "email", 254);
       const photo = photoDataUrl(body);
-      if (!fullName || Boolean(assetId) !== Boolean(startDate) ||
+      if (!fullName || (startDate && !assetId) ||
         (startDate && !isValidIsoDate(startDate)) ||
         (mobileNumber && !/^\d{10,15}$/.test(mobileNumber))) {
-        return NextResponse.json({ error: "Enter a tenant name. To create an agreement, select both an asset and a valid start date. If provided, the mobile number must be valid." }, { status: 400 });
+        return NextResponse.json({ error: "Enter a tenant name. Select an asset before adding an agreement start date. If provided, the mobile number must be valid." }, { status: 400 });
       }
       if (businessName === undefined || businessNature === undefined || addressLine1 === undefined || addressLine2 === undefined ||
         district === undefined || state === undefined || city === undefined || postalCode === undefined ||
@@ -953,43 +953,44 @@ export async function POST(request: Request) {
         }
       }
       if (!assetId || !startDate) {
-        const existingTenant = mobileNumber
-          ? await prisma.tenant.findUnique({ where: { mobileNumber } })
-          : null;
-        if (existingTenant?.ownerId && existingTenant.ownerId !== owner.id) {
-          return NextResponse.json({ error: "This mobile number is already registered with a different owner." }, { status: 409 });
-        }
-        const tenant = existingTenant
-          ? await prisma.$transaction(async (transaction) => {
-              const current = await transaction.tenant.findUnique({
-                where: { id: existingTenant.id },
-                select: {
-                  fullName: true, mobileNumber: true, businessName: true, businessNature: true,
-                  fullAddress: true, addressLine1: true, addressLine2: true, district: true,
-                  state: true, city: true, postalCode: true, aadhaarNumber: true,
-                  fatherName: true, email: true, photoDataUrl: true,
-                },
-              });
-              const updatedTenantData = {
-                ...tenantData,
-                aadhaarNumber: tenantData.aadhaarNumber ?? current?.aadhaarNumber ?? null,
-              };
-              const updated = await transaction.tenant.update({
-                where: { id: existingTenant.id },
-                data: { ...updatedTenantData, ownerId: owner.id },
-              });
-              return updated;
-            })
-          : await prisma.tenant.create({
-              data: { ownerId: owner.id, ...tenantData },
+        const tenant = await prisma.$transaction(async (transaction) => {
+          const existingTenant = mobileNumber
+            ? await transaction.tenant.findUnique({ where: { mobileNumber } })
+            : null;
+          if (existingTenant?.ownerId && existingTenant.ownerId !== owner.id) {
+            throw new PortfolioConflictError("This mobile number is already registered with a different owner.");
+          }
+          if (assetId) {
+            const existingAssignment = await transaction.assetTenant.findFirst({
+              where: { assetId },
+              select: { tenantId: true },
             });
-        if (assetId) {
-          await prisma.assetTenant.upsert({
-            where: { assetId_tenantId: { assetId, tenantId: tenant.id } },
-            update: {},
-            create: { assetId, tenantId: tenant.id },
-          });
-        }
+            if (existingAssignment && existingAssignment.tenantId !== existingTenant?.id) {
+              throw new PortfolioConflictError("This unit is already assigned to a tenant.");
+            }
+          }
+
+          const tenant = existingTenant
+            ? await transaction.tenant.update({
+                where: { id: existingTenant.id },
+                data: {
+                  ...tenantData,
+                  aadhaarNumber: tenantData.aadhaarNumber ?? existingTenant.aadhaarNumber ?? null,
+                  ownerId: owner.id,
+                },
+              })
+            : await transaction.tenant.create({
+                data: { ownerId: owner.id, ...tenantData },
+              });
+          if (assetId) {
+            await transaction.assetTenant.upsert({
+              where: { assetId_tenantId: { assetId, tenantId: tenant.id } },
+              update: {},
+              create: { assetId, tenantId: tenant.id },
+            });
+          }
+          return tenant;
+        }, { isolationLevel: "Serializable" });
         return NextResponse.json({ tenant }, { status: 201 });
       }
       const asset = await prisma.asset.findFirst({
