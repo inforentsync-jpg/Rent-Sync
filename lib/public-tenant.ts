@@ -103,6 +103,14 @@ export async function getPublicTenantData(token: string) {
   const missingProfileFields = getMissingPublicTenantProfileFields(tenant);
   const profileComplete = missingProfileFields.length === 0;
   const canAssignAsset = !profileComplete && tenant.ownerId !== null && tenant.assets.length === 0;
+  const assignedAssets = !profileComplete
+    ? tenant.assets.map(({ asset }) => ({
+        id: asset.id,
+        name: asset.name,
+        unitNumber: asset.unitNumber,
+        buildingName: asset.building.name,
+      }))
+    : [];
   const vacantAssets = canAssignAsset
     ? await prisma.asset.findMany({
         where: {
@@ -122,6 +130,7 @@ export async function getPublicTenantData(token: string) {
     profileComplete,
     missingProfileFields,
     canAssignAsset,
+    assignedAssets,
     vacantAssets: vacantAssets.map(({ building, ...asset }) => ({
       ...asset,
       buildingName: building.name,

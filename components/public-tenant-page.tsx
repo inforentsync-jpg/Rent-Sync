@@ -37,6 +37,12 @@ type PublicTenantData = {
     unitNumber: string;
     buildingName: string;
   }[];
+  assignedAssets: {
+    id: string;
+    name: string;
+    unitNumber: string;
+    buildingName: string;
+  }[];
   tenant: {
     fullName: string;
     mobileNumber: string | null;
@@ -88,6 +94,20 @@ const tenantProfileDisplayOrder: PublicTenantProfileField[] = [
   "postalCode",
   "aadhaarNumber",
 ];
+const tenantPersonalProfileFields: PublicTenantProfileField[] = [
+  "fatherName",
+  "fullName",
+  "mobileNumber",
+  "email",
+  "addressLine1",
+  "addressLine2",
+  "district",
+  "state",
+  "city",
+  "postalCode",
+  "aadhaarNumber",
+];
+const tenantBusinessProfileFields: PublicTenantProfileField[] = ["businessName", "businessNature"];
 
 function formatDate(value: string) {
   return new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString("en-IN", {
@@ -497,6 +517,35 @@ function PublicTenantProfileCompletion({  token,
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  function renderProfileFields(fields: PublicTenantProfileField[]) {
+    return fields.map((field) => (
+      <Fragment key={field}>
+        {field === "addressLine1" ? (
+          <div className="col-span-full border-t border-[#edf1ed] pt-3">
+            <p className="text-[11px] font-bold text-[#3d5144]">Address as per Aadhaar card</p>
+            <p className="mt-1 text-[10px] leading-4 text-[#78857d]">Enter your residential address, not your business address.</p>
+          </div>
+        ) : null}
+        <label className="text-[11px] font-semibold text-[#3d5144]">
+          {publicTenantProfileFields[field].label}
+          {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+          {field === "email" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
+          <input
+            required={field !== "addressLine2" && field !== "email"}
+            type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
+            inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
+            maxLength={publicTenantProfileFields[field].maxLength}
+            autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
+            placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
+            value={values[field] ?? ""}
+            onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
+            className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
+          />
+        </label>
+      </Fragment>
+    ));
+  }
+
   useEffect(() => {
     if (!showForm) return;
 
@@ -638,57 +687,56 @@ function PublicTenantProfileCompletion({  token,
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-[#f6faf6] px-3 py-2.5 sm:mb-5 sm:gap-3 sm:px-4 sm:py-3">
                 <p className="text-[10px] leading-4 text-[#637369] sm:text-[11px] sm:leading-5">All profile details are shown. You can edit completed fields too. Enter your residential address as shown on your Aadhaar card, not your business address.</p>
               </div>
-              {data.canAssignAsset ? (
-                <label className="mb-4 block text-[11px] font-semibold text-[#3d5144]">
-                  Vacant asset lookup (optional)
-                  <select
-                    value={selectedAssetId}
-                    disabled={!data.vacantAssets.length}
-                    onChange={(event) => setSelectedAssetId(event.target.value)}
-                    className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
-                  >
-                    <option value="">
-                      {data.vacantAssets.length ? "Complete profile without assigning an asset" : "No vacant assets available"}
-                    </option>
-                    {data.vacantAssets.map((asset) => (
-                      <option key={asset.id} value={asset.id}>
-                        {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+              <section className="mb-4 rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
+                <h3 className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#245c40]">Personal Details</h3>
+                <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
+                  {renderProfileFields(tenantPersonalProfileFields)}
+                </div>
+              </section>
+              <section className="mb-4 rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
+                <h3 className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#245c40]">Business Details</h3>
+                <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
+                  {renderProfileFields(tenantBusinessProfileFields)}
+                </div>
+              </section>
+              <section className="mb-4 rounded-xl border border-[#e7eee8] bg-white p-3.5 sm:p-4">
+                <h3 className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#245c40]">Asset Details</h3>
+                {data.canAssignAsset ? (
+                  <label className="block text-[11px] font-semibold text-[#3d5144]">
+                    Vacant asset lookup (optional)
+                    <select
+                      value={selectedAssetId}
+                      disabled={!data.vacantAssets.length}
+                      onChange={(event) => setSelectedAssetId(event.target.value)}
+                      className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[14px] font-normal text-[#203328] outline-none transition focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] disabled:cursor-not-allowed disabled:text-[#8b978f]"
+                    >
+                      <option value="">
+                        {data.vacantAssets.length ? "Complete profile without assigning an asset" : "No vacant assets available"}
                       </option>
+                      {data.vacantAssets.map((asset) => (
+                        <option key={asset.id} value={asset.id}>
+                          {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
+                      Only vacant units are listed. Your selected unit will be assigned when you save your profile.
+                    </span>
+                  </label>
+                ) : data.assignedAssets.length ? (
+                  <div className="space-y-2">
+                    {data.assignedAssets.map((asset) => (
+                      <p key={asset.id} className="rounded-lg bg-[#f6faf6] px-3 py-2 text-[11px] font-semibold text-[#3d5144]">
+                        {asset.buildingName} · {asset.name} · Unit {asset.unitNumber}
+                      </p>
                     ))}
-                  </select>
-                  <span className="mt-1.5 block text-[10px] font-normal leading-4 text-[#78857d]">
-                    Only vacant units are listed. Your selected unit will be assigned when you save your profile.
-                  </span>
-                </label>
-              ) : null}
-              <div className="grid gap-3.5 min-[560px]:grid-cols-2 sm:gap-4">
-                {tenantProfileDisplayOrder.map((field) => (
-                  <Fragment key={field}>
-                    {field === "addressLine1" ? (
-                      <div className="col-span-full border-t border-[#edf1ed] pt-3">
-                        <p className="text-[11px] font-bold text-[#3d5144]">Address as per Aadhaar card</p>
-                        <p className="mt-1 text-[10px] leading-4 text-[#78857d]">Enter your residential address, not your business address.</p>
-                      </div>
-                    ) : null}
-                    <label className="text-[11px] font-semibold text-[#3d5144]">
-                      {publicTenantProfileFields[field].label}
-                      {field === "addressLine2" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
-                      {field === "email" ? <span className="ml-1 font-normal text-[#8b978f]">(optional)</span> : null}
-                      <input
-                        required={field !== "addressLine2" && field !== "email"}
-                        type={field === "email" ? "email" : field === "mobileNumber" || field === "aadhaarNumber" || field === "postalCode" ? "tel" : "text"}
-                        inputMode={field === "mobileNumber" ? "tel" : field === "aadhaarNumber" || field === "postalCode" ? "numeric" : undefined}
-                        maxLength={publicTenantProfileFields[field].maxLength}
-                        autoComplete={field === "fullName" ? "name" : field === "email" ? "email" : undefined}
-                        placeholder={field === "fullName" ? "Enter your Aadhaar name" : undefined}
-                        value={values[field] ?? ""}
-                        onChange={(event) => setValues((current) => ({ ...current, [field]: event.target.value }))}
-                        className="mt-1.5 h-12 w-full rounded-xl border border-[#dfe8e1] bg-[#fcfdfc] px-3.5 text-[16px] text-[#203328] outline-none transition placeholder:text-[#a0aca3] focus:border-[#70a984] focus:bg-white focus:ring-4 focus:ring-[#176b4b]/[0.08] sm:text-[13px]"
-                      />
-                    </label>
-                  </Fragment>
-                ))}
-              </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] leading-5 text-[#78857d]">
+                    No asset is currently assigned. Contact the property owner to arrange an assignment.
+                  </p>
+                )}
+              </section>
               {error ? <p role="alert" className="mt-4 rounded-xl border border-[#f0d7ca] bg-[#fff7f2] px-4 py-3 text-[12px] leading-5 text-[#995634]">{error}</p> : null}
               <div className="mt-5 flex flex-col-reverse gap-2 border-t border-[#edf1ed] pt-4 sm:mt-6 sm:flex-row sm:justify-end sm:gap-2.5 sm:pt-5">
                 <button
