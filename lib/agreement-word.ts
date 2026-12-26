@@ -16,8 +16,6 @@ import {
   WidthType,
   type ITableBordersOptions,
 } from "docx";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { getAgreementTerms } from "@/lib/agreement-terms";
 import type { AgreementPdfData } from "@/lib/agreement-pdf.clean";
 
@@ -25,7 +23,7 @@ const PAGE_WIDTH_TWIPS = 12240;
 const PAGE_HEIGHT_TWIPS = 15840;
 const PAGE_MARGIN_TWIPS = 600;
 const TABLE_WIDTH_TWIPS = PAGE_WIDTH_TWIPS - PAGE_MARGIN_TWIPS * 2;
-const FONT_MALAYALAM = "Noto Sans Malayalam";
+const FONT_MALAYALAM = "Nirmala UI";
 const FONT_LATIN = "Arial";
 const BLACK_BORDER = { style: BorderStyle.SINGLE, size: 6, color: "000000" } as const;
 const TABLE_BORDERS: ITableBordersOptions = {
@@ -178,12 +176,6 @@ function duration(data: AgreementPdfData) {
 }
 
 export async function generateAgreementWord(data: AgreementPdfData) {
-  const fontDirectory = path.join(process.cwd(), "assets", "fonts");
-  const [malayalamRegularFont, malayalamBoldFont, malayalamFontLicense] = await Promise.all([
-    readFile(path.join(fontDirectory, "NotoSansMalayalam-Regular.ttf")),
-    readFile(path.join(fontDirectory, "NotoSansMalayalam-Bold.ttf")),
-    readFile(path.join(fontDirectory, "OFL.txt"), "utf8"),
-  ]);
   const ownerLines = addressLines("വാടകദാതാവ്", [
     ["ആധാർ നമ്പർ", data.ownerAadhaar],
     ["പിതാവിന്റെ പേര്", data.ownerFatherName],
@@ -289,15 +281,6 @@ export async function generateAgreementWord(data: AgreementPdfData) {
   const secondParagraph = "ഈ വാടകക്കരാർ, സ്റ്റാമ്പ് പേപ്പർ വാങ്ങിയ തീയതി പ്രകാരം പ്രാബല്യത്തിൽ വരുന്നതും, പാർട്ടികളുടെ വിവരം, വസ്തുവിന്റെ വിശദാംശങ്ങൾ എന്നിവ താഴെ ചേർക്കുന്ന പട്ടികയിൽ വ്യക്തമാക്കിയിരിക്കുന്നു.";
 
   const document = new Document({
-    fonts: [{
-      name: FONT_MALAYALAM,
-      data: malayalamRegularFont,
-      bold: malayalamBoldFont,
-    }],
-    customProperties: [{
-      name: "Noto Sans Malayalam Font License",
-      value: malayalamFontLicense,
-    }],
     styles: {
       default: {
         document: {
