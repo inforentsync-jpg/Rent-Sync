@@ -76,6 +76,7 @@ const CELL_PADDING_Y = 4.25;
 const PARAGRAPH_AFTER = 2.25;
 const TABLE_BORDER_WIDTH = 0.75;
 const BODY_FONT_SIZE = 9.5;
+const TEXT_RENDER_DPI = 384;
 
 type FontMetrics = ReturnType<typeof fontkit.create>;
 type PdfFonts = {
@@ -84,6 +85,11 @@ type PdfFonts = {
   searchable: PDFFont;
   regularBytes: Buffer;
   boldBytes: Buffer;
+};
+type RenderedTextImage = {
+  image: PDFImage;
+  width: number;
+  height: number;
 };
 type CellParagraph = string | { lines: string[] };
 type TableCellContent = {
@@ -163,7 +169,7 @@ function escapeXml(text: string) {
 }
 
 class AgreementTextRenderer {
-  private readonly cache = new Map<string, Promise<PDFImage>>();
+  private readonly cache = new Map<string, Promise<RenderedTextImage>>();
   private readonly regularFontData: string;
   private readonly boldFontData: string;
 
@@ -186,27 +192,33 @@ class AgreementTextRenderer {
     alignment: "left" | "center" = "left",
   ) {
     if (!text) return;
-    const imageWidth = Math.max(20, Math.ceil(width * 96 / 72));
-    const imageFontSize = Math.max(8, Math.ceil(fontSize * 96 / 72));
+    const imageWidth = Math.max(20, Math.ceil(width * TEXT_RENDER_DPI / 72));
+    const imageFontSize = Math.max(8, Math.ceil(fontSize * TEXT_RENDER_DPI / 72));
     const imageHeight = Math.max(18, Math.ceil(imageFontSize * 1.55));
     const key = JSON.stringify([text, imageWidth, imageFontSize, imageHeight, bold, alignment]);
     let imagePromise = this.cache.get(key);
     if (!imagePromise) {
-      const textX = alignment === "center" ? imageWidth / 2 : 1;
+      const textX = alignment === "center" ? imageWidth / 2 : TEXT_RENDER_DPI / 96;
       const textAnchor = alignment === "center" ? "middle" : "start";
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${imageWidth}" height="${imageHeight}"><defs><style>@font-face{font-family:AgreementMalayalam;src:url(data:font/ttf;base64,${this.regularFontData}) format('truetype');font-weight:400}@font-face{font-family:AgreementMalayalam;src:url(data:font/ttf;base64,${this.boldFontData}) format('truetype');font-weight:700}text{font-family:AgreementMalayalam;fill:#000;font-weight:${bold ? 700 : 400}}</style></defs><text x="${textX}" y="${imageHeight - 3}" text-anchor="${textAnchor}" font-size="${imageFontSize}">${escapeXml(text)}</text></svg>`;
-      imagePromise = sharp(Buffer.from(svg)).png().toBuffer()
-        .then((png) => this.document.embedPng(png));
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${imageWidth}" height="${imageHeight}"><defs><style>@font-face{font-family:AgreementMalayalam;src:url(data:font/ttf;base64,${this.regularFontData}) format('truetype');font-weight:400}@font-face{font-family:AgreementMalayalam;src:url(data:font/ttf;base64,${this.boldFontData}) format('truetype');font-weight:700}text{font-family:AgreementMalayalam;fill:#000;font-weight:${bold ? 700 : 400}}</style></defs><text x="${textX}" y="${imageHeight - TEXT_RENDER_DPI / 32}" text-anchor="${textAnchor}" font-size="${imageFontSize}">${escapeXml(text)}</text></svg>`;
+      imagePromise = sharp(Buffer.from(svg))
+        .trim({ background: { r: 0, g: 0, b: 0, alpha: 0 }, threshold: 0 })
+        .png()
+        .toBuffer({ resolveWithObject: true })
+        .then(async ({ data: png, info }) => ({
+          image: await this.document.embedPng(png),
+          width: info.width * 72 / TEXT_RENDER_DPI,
+          height: info.height * 72 / TEXT_RENDER_DPI,
+        }));
       this.cache.set(key, imagePromise);
     }
 
-    const image = await imagePromise;
-    const displayHeight = Math.max(12, fontSize * 1.18);
-    page.drawImage(image, {
-      x,
-      y: PAGE_HEIGHT - top - displayHeight,
-      width,
-      height: displayHeight,
+    const rendered = await imagePromise;
+    page.drawImage(rendered.image, {
+      x: x + (alignment === "center" ? Math.max(0, (width - rendered.width) / 2) : 0),
+      y: PAGE_HEIGHT - top - rendered.height,
+      width: rendered.width,
+      height: rendered.height,
     });
 
     const metrics = bold ? this.fonts.boldMetrics : this.fonts.regularMetrics;
