@@ -23,7 +23,6 @@ const PAGE_WIDTH_TWIPS = 12240;
 const PAGE_HEIGHT_TWIPS = 15840;
 const PAGE_MARGIN_TWIPS = 600;
 const TABLE_WIDTH_TWIPS = PAGE_WIDTH_TWIPS - PAGE_MARGIN_TWIPS * 2;
-const FONT_MALAYALAM = "Nirmala UI";
 const FONT_LATIN = "Arial";
 const BLACK_BORDER = { style: BorderStyle.SINGLE, size: 6, color: "000000" } as const;
 const TABLE_BORDERS: ITableBordersOptions = {
@@ -43,7 +42,7 @@ function textRun(text: string, size = 20, bold = false) {
     font: {
       ascii: FONT_LATIN,
       hAnsi: FONT_LATIN,
-      cs: FONT_MALAYALAM,
+      cs: FONT_LATIN,
     },
   });
 }
@@ -284,7 +283,7 @@ export async function generateAgreementWord(data: AgreementPdfData) {
     styles: {
       default: {
         document: {
-          run: { font: FONT_MALAYALAM, size: 20 },
+          run: { font: FONT_LATIN, size: 20 },
           paragraph: { spacing: { after: 90 } },
         },
       },
