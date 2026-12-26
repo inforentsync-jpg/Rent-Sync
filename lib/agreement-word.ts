@@ -77,22 +77,25 @@ function cell(
     size?: number;
     header?: boolean;
     minHeight?: number;
+    compact?: boolean;
     alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
   } = {},
 ) {
   const lines = Array.isArray(content) ? content : [content];
+  const verticalMargin = options.compact ? 35 : 85;
+  const paragraphAfter = options.compact ? 0 : 45;
   return new TableCell({
     width: { size: width, type: WidthType.DXA },
-    margins: { top: 85, bottom: 85, left: 100, right: 100 },
+    margins: { top: verticalMargin, bottom: verticalMargin, left: 100, right: 100 },
     verticalAlign: VerticalAlignTable.TOP,
     children: lines.length
       ? lines.map((line) => paragraph(line, {
           size: options.size ?? 19,
           bold: options.bold ?? false,
           alignment: options.alignment,
-          after: 45,
+          after: paragraphAfter,
         }))
-      : [paragraph("", { size: options.size ?? 19, alignment: options.alignment, after: 45 })],
+      : [paragraph("", { size: options.size ?? 19, alignment: options.alignment, after: paragraphAfter })],
   });
 }
 
@@ -109,6 +112,7 @@ function table(
   columnWidths: number[],
   fontSize = 19,
   allowRowsToSplit = false,
+  compactCells = false,
 ) {
   return new Table({
     width: { size: TABLE_WIDTH_TWIPS, type: WidthType.DXA },
@@ -125,6 +129,7 @@ function table(
         bold: entry.bold,
         header: entry.header,
         size: fontSize,
+        compact: compactCells,
         alignment: entry.alignment,
       })),
     })),
@@ -202,7 +207,7 @@ export async function generateAgreementWord(data: AgreementPdfData) {
       ],
     },
     {
-      minHeight: 2400,
+      minHeight: 1600,
       cells: [
         { text: ["ഒന്നാം കക്ഷി", "വാടകദാതാവ് (LESSOR)"], bold: true },
         { text: [`പേര്: ${data.ownerName}`, ...ownerLines.slice(1)] },
@@ -217,7 +222,7 @@ export async function generateAgreementWord(data: AgreementPdfData) {
         { text: "ഒപ്പ്:" },
       ],
     },
-  ], [2200, 6800, 2040]);
+  ], [2200, 6800, 2040], 19, false, true);
 
   const propertyAddress = [
     data.buildingAddress,
@@ -240,7 +245,7 @@ export async function generateAgreementWord(data: AgreementPdfData) {
   ];
   const buildingTable = table(buildingRows.map(([label, value]) => ({
     cells: [{ text: label }, { text: value }],
-  })), [3600, 7440]);
+  })), [3600, 7440], 19, false, true);
 
   const termRows = getAgreementTerms(data);
   const termTable = table([
