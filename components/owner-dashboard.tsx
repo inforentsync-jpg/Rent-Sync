@@ -450,7 +450,22 @@ export default function OwnerDashboard() {
       if (!response.ok || typeof payload.token !== "string") {
         throw new Error(payload.error || "Unable to create a tenant login link.");
       }
-      const url = `${window.location.origin}/tenant/login?ownerContext=${encodeURIComponent(payload.token)}`;
+      const localHostnames = ["localhost", "127.0.0.1", "::1"];
+      const configuredOrigin = process.env.NEXT_PUBLIC_APP_URL
+        ? new URL(process.env.NEXT_PUBLIC_APP_URL)
+        : null;
+      const isLocalOrigin =
+        localHostnames.includes(window.location.hostname) ||
+        (configuredOrigin && localHostnames.includes(configuredOrigin.hostname));
+      const publicOrigin =
+        configuredOrigin && !localHostnames.includes(configuredOrigin.hostname)
+          ? configuredOrigin.origin
+          : isLocalOrigin
+            ? "https://rentsync-theta.vercel.app"
+            : window.location.origin;
+      const tenantLoginUrl = new URL("/tenant/login", publicOrigin);
+      tenantLoginUrl.searchParams.set("ownerContext", payload.token);
+      const url = tenantLoginUrl.toString();
       setTenantAccessLink(url);
       try {
         await navigator.clipboard.writeText(url);
